@@ -142,7 +142,6 @@
 
   function streakHtml(s) {
     if (s.streak >= 2) return `<span class="streak up">${s.streak}연승</span>`;
-    if (s.streak <= -2) return `<span class="streak down">${-s.streak}연패</span>`;
     return '';
   }
 
