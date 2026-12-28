@@ -12,32 +12,21 @@
 
   // ---------------- 저장소 ----------------
 
-  const DEMO_KEY = 'squash3s_demo_v1';
+  const DEMO_KEY = 'squash3s_demo_v2';
+  const SEED = window.SquashRecords ? window.SquashRecords.build() : { members: [], matches: [] };
 
   function demoRead() {
     try {
       const raw = localStorage.getItem(DEMO_KEY);
       if (raw) return JSON.parse(raw);
     } catch (e) { /* ignore */ }
-    return demoSeed();
+    const d = JSON.parse(JSON.stringify(SEED));
+    demoWrite(d);
+    return d;
   }
 
   function demoWrite(d) {
     try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); } catch (e) { /* ignore */ }
-  }
-
-  function demoSeed() {
-    const names = [['샘플 상급1', 'A'], ['샘플 상급2', 'A'], ['샘플 중급1', 'B'], ['샘플 중급2', 'B'],
-      ['샘플 중급3', 'B'], ['샘플 초급1', 'C'], ['샘플 초급2', 'C'], ['샘플 초급3', 'C']];
-    const members = names.map(([name, level], i) => ({ id: 'd' + i, name, level, active: 'TRUE', createdAt: '2026-11-01T00:00:00Z' }));
-    const games = [[0, 1, 11, 8], [2, 3, 9, 11], [4, 5, 11, 6], [6, 7, 11, 9], [5, 2, 11, 9], [0, 3, 11, 4], [1, 4, 11, 7], [7, 5, 8, 11]];
-    const matches = games.map(([a, b, s1, s2], i) => ({
-      id: 'dm' + i, date: '2026-11-22', p1: 'd' + a, p2: 'd' + b, s1, s2,
-      handicap: 'FALSE', note: '샘플', createdAt: '2026-11-22T10:0' + i + ':00Z',
-    }));
-    const d = { members, matches };
-    demoWrite(d);
-    return d;
   }
 
   async function loadAll() {
@@ -58,15 +47,22 @@
 
   function demoPost(p) {
     const d = demoRead();
-    const now = new Date().toISOString();
-    const id = Math.random().toString(36).slice(2, 12);
+    const now = Date.now();
+    const newId = () => Math.random().toString(36).slice(2, 12);
+    const toRow = (m, i) => ({ id: newId(), date: m.date, p1: m.p1, p2: m.p2, s1: m.s1, s2: m.s2,
+      handicap: m.handicap ? 'TRUE' : 'FALSE', sets: m.sets || '', note: m.note || '',
+      createdAt: new Date(now + (i || 0)).toISOString() });
     if (p.action === 'addMember') {
       if (!p.name || p.name.length > 20) throw new Error('이름을 1~20자로 입력해 주세요.');
       if (d.members.some((m) => m.name === p.name)) throw new Error('이미 등록된 이름입니다.');
-      d.members.push({ id, name: p.name, level: p.level, active: 'TRUE', createdAt: now });
+      d.members.push({ id: newId(), name: p.name, level: p.level, active: 'TRUE', createdAt: new Date(now).toISOString() });
     } else if (p.action === 'addMatch') {
-      d.matches.push({ id, date: p.date, p1: p.p1, p2: p.p2, s1: p.s1, s2: p.s2,
-        handicap: p.handicap ? 'TRUE' : 'FALSE', note: p.note || '', createdAt: now });
+      d.matches.push(toRow(p));
+    } else if (p.action === 'addMatches') {
+      p.matches.forEach((m, i) => d.matches.push(toRow(m, i)));
+    } else if (p.action === 'setLevel') {
+      const m = d.members.find((x) => x.id === p.id);
+      if (m) m.level = p.level;
     } else if (p.action === 'deleteMatch') {
       d.matches = d.matches.filter((m) => m.id !== p.id);
     }
@@ -97,7 +93,7 @@
 
   const isActive = (m) => String(m.active).toUpperCase() !== 'FALSE';
   const activeMembers = () => data.members.filter(isActive);
-  const lv = (level) => `<span class="lv ${level}">${level}</span>`;
+  const lv = (level) => (level === 'A' || level === 'B' ? `<span class="lv ${level}">${level}</span>` : '');
   const nameOf = (id) => (view.stats[id] ? view.stats[id].name : '(알 수 없음)');
 
   function hcText(h, aName, bName, aRating, bRating) {
@@ -122,7 +118,11 @@
   }
 
   function renderAll() {
+    $('seedCard').classList.toggle('hidden', DEMO || data.members.length > 0 || data.matches.length > 0 || !SEED.members.length);
+    $('seedInfo').textContent = `회원 ${SEED.members.length}명 · 경기 ${SEED.matches.length}개`;
+    $('memberList').innerHTML = activeMembers().map((m) => `<option value="${esc(m.name)}"></option>`).join('');
     renderRanking();
+    renderTeamRows(true);
     renderInputSelects();
     renderLog();
     renderAttendance();
@@ -163,6 +163,21 @@
           <td class="num"><b>${Math.round(s.rating)}</b></td>
           <td class="num">${s.w}승 ${s.l}패</td></tr>`;
       }).join('')}</tbody></table>`;
+  }
+
+  async function importSeed() {
+    if (!confirm(`사진에서 옮긴 기본 기록(회원 ${SEED.members.length}명, 경기 ${SEED.matches.length}개)을 시트에 올릴까요?`)) return;
+    const btn = $('seedBtn');
+    btn.disabled = true;
+    try {
+      const r = await post({ action: 'importSeed', members: SEED.members, matches: SEED.matches });
+      toast(`올렸습니다 · 회원 ${r.members}명, 경기 ${r.matches}개`);
+      await refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   async function addMember() {
@@ -219,6 +234,8 @@
         <div class="stat"><b>${winRate}%</b><span>승률</span></div>
         <div class="stat"><b>${s.bestStreak}</b><span>최다 연승</span></div>
       </div>
+      <div class="row grade-row"><span class="muted" style="flex:0 0 auto">등급</span>
+        <div class="seg">${['A', 'B', ''].map((g) => `<button data-grade="${g}" data-gid="${esc(s.id)}" class="${s.level === g ? 'on' : ''}">${g || '없음'}</button>`).join('')}</div></div>
       ${chartSvg(s.history)}
       ${s.upsets ? `<p class="muted">상위 레이팅 상대를 이긴 언더독 승리 ${s.upsets}회</p>` : ''}
       <h3 style="font-size:15px;margin:16px 0 4px">상대 전적</h3>
@@ -230,6 +247,17 @@
       ${recent.length ? recent.map(matchHtml).join('') : '<p class="muted">아직 기록이 없습니다.</p>'}`;
     $('sheetBg').classList.add('show');
     $('sheet').classList.add('show');
+  }
+
+  async function setGrade(id, level) {
+    try {
+      await post({ action: 'setLevel', id, level });
+      toast(`${nameOf(id)} 님 등급: ${level || '없음'}`);
+      await refresh();
+      openPlayer(id);
+    } catch (e) {
+      toast(e.message);
+    }
   }
 
   function closeSheet() {
@@ -294,6 +322,195 @@
     }
   }
 
+  // ---------------- 조별 대항전 입력 ----------------
+
+  const LINEUP_KEY = 'squash3s_lineup_v1';
+  const emptyRow = () => ({ a: '', s1: '', s2: '', b: '', hc: false });
+  let tRows = [emptyRow(), emptyRow(), emptyRow(), emptyRow()];
+  let inputMode = 'team';
+
+  function readLineups() {
+    try {
+      const l = JSON.parse(localStorage.getItem(LINEUP_KEY) || '{}');
+      if (l.date === $('tDate').value) return l;
+    } catch (e) { /* ignore */ }
+    return { date: $('tDate').value, teams: {} };
+  }
+
+  function writeLineups(l) {
+    try { localStorage.setItem(LINEUP_KEY, JSON.stringify(l)); } catch (e) { /* ignore */ }
+  }
+
+  function showInputMode(mode) {
+    inputMode = mode;
+    document.querySelectorAll('#inputSeg button').forEach((b) => b.classList.toggle('on', b.dataset.imode === mode));
+    $('teamForm').classList.toggle('hidden', mode !== 'team');
+    $('singleForm').classList.toggle('hidden', mode !== 'single');
+  }
+
+  // 한 줄의 상태: 이름 확인, 점수 확인, 승자
+  function rowState(r) {
+    const members = activeMembers();
+    const blank = !r.a.trim() && !r.b.trim() && r.s1 === '' && r.s2 === '';
+    if (blank) return { blank: true };
+    const a = L.resolveName(r.a, members);
+    const b = L.resolveName(r.b, members);
+    const s1 = r.s1 === '' ? NaN : Number(r.s1);
+    const s2 = r.s2 === '' ? NaN : Number(r.s2);
+    const errs = [];
+    if (a.empty) errs.push('왼쪽 이름을 입력해 주세요');
+    else if (a.error) errs.push(`왼쪽: ${a.error}`);
+    if (b.empty) errs.push('오른쪽 이름을 입력해 주세요');
+    else if (b.error) errs.push(`오른쪽: ${b.error}`);
+    if (a.member && b.member && a.member.id === b.member.id) errs.push('같은 선수입니다');
+    const scoreOk = Number.isInteger(s1) && Number.isInteger(s2) && s1 >= 0 && s2 >= 0 && s1 <= 99 && s2 <= 99;
+    if (!scoreOk) errs.push('점수를 입력해 주세요');
+    else if (s1 === s2) errs.push('동점은 입력할 수 없습니다');
+    return { a: a.member, b: b.member, s1, s2, errs };
+  }
+
+  function rowMsg(st) {
+    if (st.blank) return '';
+    if (st.errs.length) return `<span class="bad">${esc(st.errs[0])}</span>`;
+    const w = st.s1 > st.s2 ? st.a : st.b;
+    return `<span class="ok">${esc(st.a.name)} vs ${esc(st.b.name)} · <b>${esc(w.name)} 승</b></span>`;
+  }
+
+  function renderTeamTotals() {
+    const states = tRows.map(rowState).filter((x) => !x.blank && !x.errs.length);
+    const t = L.teamTotals(states);
+    const left = $('tLeft').value.trim() || '왼쪽';
+    const right = $('tRight').value.trim() || '오른쪽';
+    $('tTotal').innerHTML = states.length
+      ? `<b>${esc(left)}</b> ${t.w1}승 · 총점 ${t.p1} &nbsp;:&nbsp; 총점 ${t.p2} · ${t.w2}승 <b>${esc(right)}</b>`
+      : '';
+    $('tSave').textContent = states.length ? `${states.length}경기 저장` : '경기 저장';
+  }
+
+  // keep=true 이면 입력 중인 칸을 건드리지 않고 상태만 다시 그린다.
+  function renderTeamRows(keep) {
+    const box = $('tRows');
+    if (!keep || box.children.length !== tRows.length) {
+      box.innerHTML = tRows.map((r, i) => `<div class="trow" data-row="${i}">
+        <div class="tline">
+          <span class="tno">${i + 1}</span>
+          <input type="text" class="tn" data-k="a" list="memberList" placeholder="이름" autocomplete="off" value="${esc(r.a)}">
+          <input type="number" class="ts" data-k="s1" inputmode="numeric" min="0" max="99" placeholder="0" value="${esc(r.s1)}">
+          <span class="colon">:</span>
+          <input type="number" class="ts" data-k="s2" inputmode="numeric" min="0" max="99" placeholder="0" value="${esc(r.s2)}">
+          <input type="text" class="tn" data-k="b" list="memberList" placeholder="이름" autocomplete="off" value="${esc(r.b)}">
+        </div>
+        <div class="tsub"><span class="tmsg"></span>
+          <span><button type="button" class="mini ${r.hc ? 'on' : ''}" data-hc="${i}">핸디캡</button>
+          <button type="button" class="mini" data-rm="${i}" aria-label="${i + 1}번째 줄 삭제">삭제</button></span></div>
+      </div>`).join('');
+    }
+    tRows.forEach((r, i) => {
+      box.children[i].querySelector('.tmsg').innerHTML = rowMsg(rowState(r));
+    });
+    renderTeamTotals();
+  }
+
+  // 조 이름을 바꾸면 오늘 그 조로 입력했던 명단을 빈 칸에 채운다.
+  function fillLineup(side) {
+    const label = $(side === 'a' ? 'tLeft' : 'tRight').value.trim();
+    const names = readLineups().teams[label];
+    if (!names || !names.length) return;
+    if (tRows.some((r) => r[side].trim())) return;
+    while (tRows.length < names.length) tRows.push(emptyRow());
+    names.forEach((n, i) => { tRows[i][side] = n; });
+    renderTeamRows(false);
+  }
+
+  function prefillFixture(k) {
+    const f = lastFixtures[k];
+    if (!f) return;
+    $('tLeft').value = `${f.i + 1}조`;
+    $('tRight').value = `${f.j + 1}조`;
+    $('tDate').value = today();
+    tRows = f.games.map((g) => ({ a: g.a.name, s1: '', s2: '', b: g.b.name, hc: !!g.handicap }));
+    renderTeamRows(false);
+    showTab('input');
+    showInputMode('team');
+  }
+
+  async function saveTeam() {
+    const states = tRows.map(rowState);
+    const filled = states.filter((x) => !x.blank);
+    if (!filled.length) return toast('경기 결과를 입력해 주세요');
+    const bad = states.findIndex((x) => !x.blank && x.errs.length);
+    if (bad >= 0) return toast(`${bad + 1}번째 줄: ${states[bad].errs[0]}`);
+    const date = $('tDate').value;
+    if (!date) return toast('날짜를 선택해 주세요');
+    const left = $('tLeft').value.trim();
+    const right = $('tRight').value.trim();
+    const note = [$('tEvent').value.trim(), left && right ? `${left} vs ${right}` : ''].filter(Boolean).join(' ').slice(0, 50);
+    const matches = [];
+    tRows.forEach((r, i) => {
+      const st = states[i];
+      if (st.blank) return;
+      matches.push({ date, p1: st.a.id, p2: st.b.id, s1: st.s1, s2: st.s2, handicap: r.hc, note });
+    });
+    const btn = $('tSave');
+    btn.disabled = true;
+    try {
+      await post({ action: 'addMatches', matches });
+      const l = readLineups();
+      if (left) l.teams[left] = filled.map((x) => x.a.name);
+      if (right) l.teams[right] = filled.map((x) => x.b.name);
+      writeLineups(l);
+      const t = L.teamTotals(filled);
+      toast(`${matches.length}경기 저장 · ${left || '왼쪽'} ${t.w1}승 ${t.w2}패`);
+      tRows = [emptyRow(), emptyRow(), emptyRow(), emptyRow()];
+      renderTeamRows(false);
+      await refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function bindTeamForm() {
+    $('tDate').value = today();
+    $('inputSeg').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-imode]');
+      if (b) showInputMode(b.dataset.imode);
+    });
+    $('tRows').addEventListener('input', (e) => {
+      const row = e.target.closest('[data-row]');
+      if (!row || !e.target.dataset.k) return;
+      tRows[Number(row.dataset.row)][e.target.dataset.k] = e.target.value;
+      renderTeamRows(true);
+    });
+    $('tRows').addEventListener('click', (e) => {
+      const hc = e.target.closest('[data-hc]');
+      if (hc) {
+        const r = tRows[Number(hc.dataset.hc)];
+        r.hc = !r.hc;
+        hc.classList.toggle('on', r.hc);
+        return;
+      }
+      const rm = e.target.closest('[data-rm]');
+      if (rm) {
+        tRows.splice(Number(rm.dataset.rm), 1);
+        if (!tRows.length) tRows.push(emptyRow());
+        renderTeamRows(false);
+      }
+    });
+    $('tAddRow').addEventListener('click', () => { tRows.push(emptyRow()); renderTeamRows(false); });
+    $('tLeft').addEventListener('change', () => { fillLineup('a'); renderTeamTotals(); });
+    $('tRight').addEventListener('change', () => { fillLineup('b'); renderTeamTotals(); });
+    $('tSwap').addEventListener('click', () => {
+      const l = $('tLeft').value;
+      $('tLeft').value = $('tRight').value;
+      $('tRight').value = l;
+      tRows = tRows.map((r) => ({ a: r.b, s1: r.s2, s2: r.s1, b: r.a, hc: r.hc }));
+      renderTeamRows(false);
+    });
+    $('tSave').addEventListener('click', saveTeam);
+  }
+
   // ---------------- 경기 기록 ----------------
 
   function matchHtml(m) {
@@ -303,7 +520,7 @@
     return `<div class="mwrap"><div class="match">
       <div class="side"><div class="pname ${w1 ? 'win' : ''}">${esc(nameOf(m.p1))}</div>
         <div class="delta">${Math.round(m.r1 + m.d1)} (${sign(m.d1)})</div></div>
-      <div class="sc">${m.s1} : ${m.s2}</div>
+      <div class="sc">${m.s1} : ${m.s2}${m.sets ? `<small>${esc(m.sets)}</small>` : ''}</div>
       <div class="side r"><div class="pname ${!w1 ? 'win' : ''}">${esc(nameOf(m.p2))}</div>
         <div class="delta">${Math.round(m.r2 + m.d2)} (${sign(m.d2)})</div></div>
     </div>
@@ -385,6 +602,8 @@
       <span class="hc ${h ? '' : 'none'}">${h ? '핸디캡: ' + hcText(h, a.name, b.name, a.rating, b.rating) : '핸디캡 없음'}</span></div>`;
   }
 
+  let lastFixtures = [];
+
   function draw() {
     const players = attendees();
     const out = $('drawResult');
@@ -395,24 +614,26 @@
     if (today_.mode === 'team') {
       const n = today_.teams;
       if (players.length < today_.teams * 2) {
-        out.innerHTML = `<div class="card empty">${today_.teams}팀을 만들려면 최소 ${today_.teams * 2}명이 필요합니다.</div>`;
+        out.innerHTML = `<div class="card empty">${today_.teams}개 조를 만들려면 최소 ${today_.teams * 2}명이 필요합니다.</div>`;
         return;
       }
       const { teams, spread } = L.drawTeams(players, n);
       const fixtures = L.teamFixtures(teams);
+      lastFixtures = fixtures;
       const totalGames = fixtures.reduce((s, f) => s + f.games.length, 0);
       const minutes = Math.ceil(totalGames / 2) * 12;
       out.innerHTML = `<div class="card">
-          <h2>팀 편성 <small>팀 평균 레이팅 차이 ${spread}</small></h2>
+          <h2>조 편성 <small>조 평균 레이팅 차이 ${spread}</small></h2>
           <div class="teams">${teams.map((t, i) => `<div class="team">
-            <h3>${i + 1}팀 <span>평균 ${Math.round(L.avg(t))}</span></h3>
+            <h3>${i + 1}조 <span>평균 ${Math.round(L.avg(t))}</span></h3>
             <ol>${t.map((p) => `<li>${esc(p.name)} ${lv(p.level)}</li>`).join('')}</ol></div>`).join('')}</div>
           <button class="btn block ghost" data-redraw>다시 뽑기</button>
         </div>
         <div class="card">
-          <h2>팀 대결 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
-          <p class="muted" style="margin:0">팀 안에서 같은 순번끼리 붙어서, 비슷한 실력끼리 경기합니다.</p>
-          ${fixtures.map((f) => `<div class="fx"><h4>${f.i + 1}팀 vs ${f.j + 1}팀</h4>
+          <h2>조별 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
+          <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙어서, 비슷한 실력끼리 경기합니다.</p>
+          ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조
+              <button class="mini" data-fx="${k}">결과 입력</button></h4>
             ${f.games.map((g) => pairHtml(g.a, g.b, g.handicap)).join('')}</div>`).join('')}
         </div>`;
     } else {
@@ -442,6 +663,8 @@
     });
     $('refreshBtn').addEventListener('click', () => refresh(true));
     $('addMemberBtn').addEventListener('click', addMember);
+    $('seedBtn').addEventListener('click', importSeed);
+    bindTeamForm();
     $('newName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMember(); });
     $('saveMatchBtn').addEventListener('click', saveMatch);
     $('p1').addEventListener('change', updateHcHint);
@@ -464,6 +687,10 @@
       if (del) return deleteMatch(del.dataset.del, del.dataset.recent === '1');
       if (e.target.closest('[data-close]')) return closeSheet();
       if (e.target.closest('[data-redraw]')) return draw();
+      const fx = e.target.closest('[data-fx]');
+      if (fx) return prefillFixture(Number(fx.dataset.fx));
+      const gr = e.target.closest('[data-grade]');
+      if (gr) return setGrade(gr.dataset.gid, gr.dataset.grade);
       const chip = e.target.closest('[data-att]');
       if (chip) {
         const id = chip.dataset.att;

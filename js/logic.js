@@ -2,13 +2,13 @@
 (function (root) {
   'use strict';
 
-  const BASE_RATING = { A: 1600, B: 1400, C: 1200 };
-  const LEVEL_CUT = { A: 1500, B: 1300 };
+  // 등급은 동호회에서 정한 A·B 두 가지. 등급이 없으면 B와 같은 점수에서 시작한다.
+  const BASE_RATING = { A: 1600, B: 1400 };
+  const DEFAULT_RATING = 1400;
 
-  function levelOf(rating) {
-    if (rating >= LEVEL_CUT.A) return 'A';
-    if (rating >= LEVEL_CUT.B) return 'B';
-    return 'C';
+  function gradeOf(level) {
+    const g = String(level || '').trim().toUpperCase();
+    return g === 'A' || g === 'B' ? g : '';
   }
 
   function sortMatches(matches) {
@@ -28,9 +28,10 @@
   function computeStats(members, matches) {
     const stats = {};
     members.forEach((m) => {
-      const r = BASE_RATING[m.level] || BASE_RATING.B;
+      const level = gradeOf(m.level);
+      const r = BASE_RATING[level] || DEFAULT_RATING;
       stats[m.id] = {
-        id: m.id, name: m.name, initLevel: m.level,
+        id: m.id, name: m.name, level,
         rating: r, games: 0, w: 0, l: 0, streak: 0, bestStreak: 0,
         upsets: 0, h2h: {}, history: [{ date: null, rating: r }],
       };
@@ -79,7 +80,6 @@
       b.history.push({ date: m.date, rating: b.rating });
     }
 
-    Object.values(stats).forEach((s) => { s.level = levelOf(s.rating); });
     return { stats, matches: annotated.reverse() };
   }
 
@@ -185,8 +185,35 @@
     return { pairs, rest: pool };
   }
 
+  // 이름 찾기: 전체 이름, 또는 겹치지 않으면 성을 뺀 이름(예: '호섭')으로도 찾는다.
+  function resolveName(text, members) {
+    const q = String(text || '').replace(/\s+/g, '');
+    if (!q) return { empty: true };
+    const exact = members.filter((m) => m.name === q);
+    if (exact.length === 1) return { member: exact[0] };
+    const part = members.filter((m) => m.name.endsWith(q) || m.name.startsWith(q));
+    if (part.length === 1) return { member: part[0] };
+    if (part.length > 1) {
+      const names = part.slice(0, 4).map((m) => m.name).join(', ');
+      return { error: '이름이 겹칩니다: ' + names + (part.length > 4 ? ' 등' : '') };
+    }
+    return { error: '명단에 없는 이름' };
+  }
+
+  // 조별 대항전 합계: 승수와 총점
+  function teamTotals(rows) {
+    const t = { w1: 0, w2: 0, p1: 0, p2: 0 };
+    rows.forEach((r) => {
+      const a = Number(r.s1), b = Number(r.s2);
+      if (isNaN(a) || isNaN(b) || a === b) return;
+      t.p1 += a; t.p2 += b;
+      if (a > b) t.w1 += 1; else t.w2 += 1;
+    });
+    return t;
+  }
+
   const api = {
-    BASE_RATING, levelOf, computeStats, ranking, handicapFor,
+    BASE_RATING, gradeOf, resolveName, teamTotals, computeStats, ranking, handicapFor,
     drawTeams, teamFixtures, suggestPairs, mulberry32, avg,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

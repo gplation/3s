@@ -115,6 +115,28 @@
   .empty { text-align: center; color: var(--muted); padding: 24px 0; font-size: 14px; }
   .loading { text-align: center; padding: 40px 0; color: var(--muted); }
   svg.chart { width: 100%; height: 90px; display: block; }
+  .match .sc small { display: block; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .mini { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 3px 8px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .mini.on { background: #e6f0ff; border-color: #9bbcf5; color: #1d4ed8; }
+  .fx h4 { display: flex; justify-content: space-between; align-items: center; }
+  .trow { border-bottom: 1px dashed var(--line); padding: 8px 0 6px; }
+  .tline { display: grid; grid-template-columns: 18px minmax(0, 1fr) 52px 8px 52px minmax(0, 1fr); gap: 6px; align-items: center; }
+  .tline input { padding: 10px 6px; }
+  .tline .tn { font-weight: 700; }
+  .tline .tn[data-k="b"] { text-align: right; }
+  .tline .ts { text-align: center; font-size: 17px; font-weight: 800; padding: 9px 0; -moz-appearance: textfield; }
+  .tline .ts::-webkit-outer-spin-button, .tline .ts::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .tno { color: var(--muted); font-size: 12px; font-weight: 700; text-align: center; }
+  .colon { text-align: center; font-weight: 800; color: var(--muted); }
+  .tsub { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin: 4px 0 0 24px; font-size: 12px; min-height: 22px; }
+  .tsub .ok { color: var(--win); } .tsub .bad { color: var(--lose); }
+  .tsub > span:last-child { flex: 0 0 auto; white-space: nowrap; }
+  .teamnames { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  .teamnames input { font-weight: 700; text-align: center; }
+  .total { margin-top: 12px; background: var(--bg); border-radius: 10px; padding: 10px; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .total:empty { display: none; }
+  .grade-row { margin-top: 12px; gap: 10px; }
+  .grade-row .seg { flex: 0 0 180px; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -143,27 +165,57 @@
     <div class="card">
       <h2>레이팅 랭킹 <small>이름을 누르면 상세 전적</small></h2>
       <div id="rankTable"></div>
-      <p class="muted" style="margin:10px 0 0">레벨은 레이팅으로 자동 결정됩니다: A 1500 이상, B 1300 이상, C 그 아래.</p>
+      <p class="muted" style="margin:10px 0 0">등급(A·B)은 동호회에서 정한 등급입니다. 레이팅은 경기 결과로 계산되며, 이름을 눌러 등급을 바꿀 수 있습니다.</p>
+    </div>
+    <div class="card hidden" id="seedCard">
+      <h2>기본 기록 올리기 <small id="seedInfo"></small></h2>
+      <p class="muted" style="margin:0">시트가 비어 있습니다. 사진에서 옮겨 둔 회원·등급·경기 기록을 시트에 한 번에 넣습니다.</p>
+      <button class="btn block accent" id="seedBtn">기본 기록 올리기</button>
     </div>
     <div class="card">
       <h2>회원 등록</h2>
       <div class="row">
         <input type="text" id="newName" placeholder="이름" maxlength="20">
         <select id="newLevel" style="flex:0 0 96px">
-          <option value="A">A 상급</option>
-          <option value="B" selected>B 중급</option>
-          <option value="C">C 초급</option>
+          <option value="A">A 등급</option>
+          <option value="B">B 등급</option>
+          <option value="" selected>등급 없음</option>
         </select>
       </div>
-      <p class="muted" style="margin:8px 0 0">처음 레벨에 따라 시작 레이팅이 정해집니다 (A 1600 · B 1400 · C 1200).</p>
+      <p class="muted" style="margin:8px 0 0">시작 레이팅은 A 1600, B와 등급 없음 1400입니다.</p>
       <button class="btn block ghost" id="addMemberBtn">회원 추가</button>
     </div>
   </section>
 
   <!-- 결과 입력 -->
   <section data-panel="input" class="hidden">
-    <div class="card">
-      <h2>경기 결과 입력</h2>
+    <div class="seg" id="inputSeg" style="margin-bottom:12px">
+      <button data-imode="team" class="on">조별 대항전</button>
+      <button data-imode="single">한 경기</button>
+    </div>
+
+    <div class="card" id="teamForm">
+      <h2>조별 대항전 입력 <small>여러 경기를 한 번에 저장</small></h2>
+      <div class="row">
+        <div><label class="f" for="tDate">날짜</label><input type="date" id="tDate"></div>
+        <div><label class="f" for="tEvent">대회·메모 (선택)</label><input type="text" id="tEvent" maxlength="30" placeholder="예: 12월 월례대회"></div>
+      </div>
+      <label class="f">대결</label>
+      <div class="teamnames">
+        <input type="text" id="tLeft" value="1조" maxlength="10" aria-label="왼쪽 조">
+        <button type="button" class="mini" id="tSwap" aria-label="좌우 바꾸기">⇄</button>
+        <input type="text" id="tRight" value="2조" maxlength="10" aria-label="오른쪽 조">
+      </div>
+      <div id="tRows"></div>
+      <button type="button" class="btn block ghost" id="tAddRow" style="margin-top:10px">+ 경기 추가</button>
+      <div class="total" id="tTotal"></div>
+      <button class="btn block accent" id="tSave">경기 저장</button>
+      <p class="muted" style="margin:10px 0 0">이름은 성을 빼고 써도 됩니다(예: 호섭). 빈 줄은 저장하지 않습니다.
+        한 번 저장한 조 명단은 그날 같은 조 이름을 다시 쓰면 자동으로 채워집니다.</p>
+    </div>
+
+    <div class="card hidden" id="singleForm">
+      <h2>한 경기 입력</h2>
       <label class="f" for="mDate">날짜</label>
       <input type="date" id="mDate">
       <div class="score-box" style="margin-top:6px">
@@ -183,7 +235,7 @@
       <div id="hcHint" class="muted" style="margin-top:10px"></div>
       <label class="check"><input type="checkbox" id="mHandicap"> 핸디캡을 적용한 경기</label>
       <label class="f" for="mNote">메모 (선택)</label>
-      <input type="text" id="mNote" maxlength="50" placeholder="예: 11월 정모 팀전">
+      <input type="text" id="mNote" maxlength="50" placeholder="예: 11월 정모">
       <button class="btn block accent" id="saveMatchBtn">결과 저장</button>
       <p class="muted" style="margin:10px 0 0">잘못 입력했다면 '경기 기록' 탭에서 10분 안에 직접 삭제할 수 있습니다.</p>
     </div>
@@ -202,13 +254,13 @@
     <div class="card">
       <h2>방식 선택</h2>
       <div class="seg" id="modeSeg">
-        <button data-mode="team" class="on">팀전 편성</button>
+        <button data-mode="team" class="on">조 편성</button>
         <button data-mode="free">자유 경기 추천</button>
       </div>
       <div id="teamOpts">
-        <label class="f">팀 수</label>
+        <label class="f">조 수</label>
         <div class="seg" id="teamSeg">
-          <button data-n="2">2팀</button><button data-n="3">3팀</button><button data-n="4" class="on">4팀</button>
+          <button data-n="2">2조</button><button data-n="3">3조</button><button data-n="4" class="on">4조</button>
         </div>
       </div>
       <button class="btn block" id="drawBtn">편성하기</button>
@@ -228,8 +280,10 @@
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"></div>
+<datalist id="memberList"></datalist>
 
 <script src="config.js"></script>
+<script src="data/records.js"></script>
 <script src="js/logic.js"></script>
 <script src="js/app.js"></script>
 </body>

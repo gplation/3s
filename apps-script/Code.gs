@@ -9,12 +9,14 @@
  *
  * 관리자 PIN(오래된 기록 삭제용): 프로젝트 설정 > 스크립트 속성 에 ADMIN_PIN 을 추가한다.
  * 탈퇴 회원: members 시트의 active 칸을 FALSE 로 바꾸면 목록에서 숨겨진다(지난 기록은 레이팅 계산에 그대로 쓰인다).
+ * 기본 기록: 시트가 비어 있을 때 웹페이지의 '기본 기록 올리기' 버튼으로 회원·경기 기록을 한 번에 넣을 수 있다.
  */
 
 const MEMBERS = 'members';
 const MATCHES = 'matches';
 const MEMBER_HEADERS = ['id', 'name', 'level', 'active', 'createdAt'];
-const MATCH_HEADERS = ['id', 'date', 'p1', 'p2', 's1', 's2', 'handicap', 'note', 'createdAt'];
+const MATCH_HEADERS = ['id', 'date', 'p1', 'p2', 's1', 's2', 'handicap', 'sets', 'note', 'createdAt'];
+const GRADES = ['A', 'B', ''];
 const SELF_DELETE_MINUTES = 10;
 
 function setup() {
@@ -22,13 +24,23 @@ function setup() {
   [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS]].forEach(([name, headers]) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
-    if (sh.getLastRow() === 0) {
-      sh.appendRow(headers);
-      sh.setFrozenRows(1);
-    }
+    ensureHeaders(sh, headers);
+    sh.setFrozenRows(1);
     // 날짜·ID 가 자동 변환되지 않도록 일반 텍스트로 둔다.
-    sh.getRange(1, 1, sh.getMaxRows(), headers.length).setNumberFormat('@');
+    sh.getRange(1, 1, sh.getMaxRows(), sh.getLastColumn()).setNumberFormat('@');
   });
+}
+
+// 예전 버전으로 만든 시트에 없는 칸(예: sets)을 뒤에 붙인다.
+function ensureHeaders(sh, headers) {
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    return headers;
+  }
+  const cur = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  const missing = headers.filter((h) => cur.indexOf(h) < 0);
+  if (missing.length) sh.getRange(1, cur.length + 1, 1, missing.length).setValues([missing]);
+  return cur.concat(missing);
 }
 
 function doGet(e) {
@@ -47,6 +59,9 @@ function doPost(e) {
     switch (body.action) {
       case 'addMember': return json(addMember(body));
       case 'addMatch': return json(addMatch(body));
+      case 'addMatches': return json(addMatches(body));
+      case 'setLevel': return json(setLevel(body));
+      case 'importSeed': return json(importSeed(body));
       case 'deleteMatch': return json(deleteMatch(body));
       default: return json({ ok: false, error: '알 수 없는 요청입니다.' });
     }
@@ -59,19 +74,17 @@ function doPost(e) {
 
 function addMember(body) {
   const name = String(body.name || '').trim();
-  const level = String(body.level || '').toUpperCase();
+  const level = String(body.level || '').trim().toUpperCase();
   if (!name || name.length > 20) throw new Error('이름을 1~20자로 입력해 주세요.');
-  if (['A', 'B', 'C'].indexOf(level) < 0) throw new Error('레벨은 A, B, C 중 하나입니다.');
+  if (GRADES.indexOf(level) < 0) throw new Error('등급은 A, B 또는 빈칸입니다.');
   const members = readRows(MEMBERS);
   if (members.some((m) => m.name === name)) throw new Error('이미 등록된 이름입니다.');
   const row = { id: newId(), name, level, active: 'TRUE', createdAt: new Date().toISOString() };
-  appendRow(MEMBERS, MEMBER_HEADERS, row);
+  appendRows(MEMBERS, MEMBER_HEADERS, [row]);
   return { ok: true, member: row };
 }
 
-function addMatch(body) {
-  const members = readRows(MEMBERS);
-  const ids = members.map((m) => m.id);
+function matchRow(body, ids) {
   const p1 = String(body.p1 || '');
   const p2 = String(body.p2 || '');
   const s1 = Number(body.s1);
@@ -81,21 +94,84 @@ function addMatch(body) {
   if (p1 === p2) throw new Error('같은 선수끼리는 입력할 수 없습니다.');
   if (!isScore(s1) || !isScore(s2) || s1 === s2) throw new Error('점수를 확인해 주세요. (0~99, 동점 불가)');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('날짜를 확인해 주세요.');
-  const row = {
+  return {
     id: newId(), date, p1, p2, s1, s2,
-    handicap: body.handicap ? 'TRUE' : 'FALSE',
+    handicap: body.handicap === true || String(body.handicap).toUpperCase() === 'TRUE' ? 'TRUE' : 'FALSE',
+    sets: String(body.sets || '').slice(0, 40),
     note: String(body.note || '').slice(0, 50),
     createdAt: new Date().toISOString(),
   };
-  appendRow(MATCHES, MATCH_HEADERS, row);
+}
+
+function addMatch(body) {
+  const ids = readRows(MEMBERS).map((m) => m.id);
+  const row = matchRow(body, ids);
+  appendRows(MATCHES, MATCH_HEADERS, [row]);
   return { ok: true, match: row };
+}
+
+// 조별 대항전처럼 여러 경기를 한 번에 저장한다. 하나라도 틀리면 아무것도 저장하지 않는다.
+function addMatches(body) {
+  const list = Array.isArray(body.matches) ? body.matches : [];
+  if (!list.length || list.length > 40) throw new Error('저장할 경기가 없습니다.');
+  const ids = readRows(MEMBERS).map((m) => m.id);
+  const base = Date.now();
+  const rows = list.map((m, i) => {
+    try {
+      const row = matchRow(m, ids);
+      row.createdAt = new Date(base + i).toISOString();
+      return row;
+    } catch (err) {
+      throw new Error((i + 1) + '번째 줄: ' + err.message);
+    }
+  });
+  appendRows(MATCHES, MATCH_HEADERS, rows);
+  return { ok: true, count: rows.length };
+}
+
+function setLevel(body) {
+  const level = String(body.level || '').trim().toUpperCase();
+  if (GRADES.indexOf(level) < 0) throw new Error('등급은 A, B 또는 빈칸입니다.');
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MEMBERS);
+  const headers = ensureHeaders(sh, MEMBER_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const idCol = headers.indexOf('id');
+  for (let r = 1; r < values.length; r++) {
+    if (String(values[r][idCol]) !== String(body.id)) continue;
+    sh.getRange(r + 1, headers.indexOf('level') + 1).setNumberFormat('@').setValue(level);
+    return { ok: true };
+  }
+  throw new Error('회원을 찾을 수 없습니다.');
+}
+
+// 비어 있는 시트에 기본 기록(회원·경기)을 한 번에 넣는다.
+function importSeed(body) {
+  if (readRows(MEMBERS).length || readRows(MATCHES).length) {
+    throw new Error('시트에 이미 기록이 있어 기본 기록을 올리지 않았습니다.');
+  }
+  const members = (body.members || []).map((m) => ({
+    id: String(m.id), name: String(m.name).slice(0, 20),
+    level: GRADES.indexOf(String(m.level || '').toUpperCase()) >= 0 ? String(m.level || '').toUpperCase() : '',
+    active: 'TRUE', createdAt: String(m.createdAt || new Date().toISOString()),
+  }));
+  const ids = members.map((m) => m.id);
+  const matches = (body.matches || []).map((m, i) => {
+    const row = matchRow(m, ids);
+    row.id = String(m.id || row.id);
+    row.createdAt = String(m.createdAt || row.createdAt);
+    return row;
+  });
+  appendRows(MEMBERS, MEMBER_HEADERS, members);
+  appendRows(MATCHES, MATCH_HEADERS, matches);
+  return { ok: true, members: members.length, matches: matches.length };
 }
 
 function deleteMatch(body) {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MATCHES);
+  const headers = ensureHeaders(sh, MATCH_HEADERS);
   const values = sh.getDataRange().getValues();
-  const idCol = MATCH_HEADERS.indexOf('id');
-  const createdCol = MATCH_HEADERS.indexOf('createdAt');
+  const idCol = headers.indexOf('id');
+  const createdCol = headers.indexOf('createdAt');
   for (let r = 1; r < values.length; r++) {
     if (String(values[r][idCol]) !== String(body.id)) continue;
     const created = new Date(values[r][createdCol]);
@@ -135,11 +211,14 @@ function readRows(name) {
     });
 }
 
-function appendRow(name, headers, obj) {
+// 시트 머리글 순서에 맞춰 여러 행을 한 번에 붙인다.
+function appendRows(name, headers, objs) {
+  if (!objs.length) return;
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  const row = headers.map((h) => (obj[h] === undefined ? '' : String(obj[h])));
+  const cols = ensureHeaders(sh, headers);
+  const rows = objs.map((o) => cols.map((h) => (o[h] === undefined ? '' : String(o[h]))));
   const r = sh.getLastRow() + 1;
-  sh.getRange(r, 1, 1, headers.length).setNumberFormat('@').setValues([row]);
+  sh.getRange(r, 1, rows.length, cols.length).setNumberFormat('@').setValues(rows);
 }
 
 function isScore(n) {
