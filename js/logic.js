@@ -194,7 +194,8 @@
   }
 
   // 조 대결: 조 안에서 같은 순번끼리 붙인다.
-  // 인원이 다르면 많은 조의 남는 선수는 적은 조의 1번(그다음 2번…) 선수와 한 경기 더 한다.
+  // 인원이 다르면 많은 조의 남는 선수는 '추가 경기'를 하고, 상대는 인원이 적은 조가 직접 고른다
+  // (pick: 비어 있는 쪽 'a'|'b', pickTeam: 고를 조 번호). 상대를 고르기 전에는 핸디캡이 없다.
   function teamFixtures(teams, rand) {
     rand = rand || Math.random;
     const fixtures = [];
@@ -204,19 +205,23 @@
         const A = teams[i];
         const B = teams[j];
         const n = Math.max(A.length, B.length);
-        const m = Math.min(A.length, B.length);
         for (let k = 0; k < n; k++) {
-          let a = A[k];
-          let b = B[k];
-          let extra = false;
-          if (!a && m) { a = A[(k - m) % m]; extra = true; }
-          if (!b && m) { b = B[(k - m) % m]; extra = true; }
-          if (a && b) games.push({ a, b, extra, handicap: gradeHandicap(a, b, rand) });
+          const a = A[k] || null;
+          const b = B[k] || null;
+          if (a && b) games.push({ a, b, extra: false, handicap: gradeHandicap(a, b, rand) });
+          else if (a || b) games.push({ a, b, extra: true, pick: a ? 'b' : 'a', pickTeam: a ? j : i, handicap: null });
         }
         fixtures.push({ i, j, games });
       }
     }
     return fixtures;
+  }
+
+  // 추가 경기 상대를 고른다 (player 가 null 이면 고르기 전으로 돌린다).
+  function pickExtra(game, player, rand) {
+    game[game.pick] = player || null;
+    game.handicap = game.a && game.b ? gradeHandicap(game.a, game.b, rand) : null;
+    return game;
   }
 
   // 자유 경기 추천: 레이팅이 가깝고, 서로 덜 붙어본 상대를 우선한다.
@@ -380,7 +385,7 @@
 
   const api = {
     BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, exifDate, fitSize, computeStats, ranking,
-    drawTeams, drawTeamsByGrade, teamFixtures, suggestPairs, mulberry32, avg, gradeHandicap, handicapRule,
+    drawTeams, drawTeamsByGrade, teamFixtures, pickExtra, suggestPairs, mulberry32, avg, gradeHandicap, handicapRule,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SquashLogic = api;

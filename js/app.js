@@ -484,7 +484,7 @@
     $('tLeft').value = `${f.i + 1}조`;
     $('tRight').value = `${f.j + 1}조`;
     $('tDate').value = today();
-    tRows = f.games.map((g) => ({ a: g.a.name, s1: '', s2: '', b: g.b.name, hc: !!g.handicap }));
+    tRows = f.games.map((g) => ({ a: g.a ? g.a.name : '', s1: '', s2: '', b: g.b ? g.b.name : '', hc: !!g.handicap }));
     renderTeamRows(false);
     showTab('input');
     showInputMode('team');
@@ -1095,14 +1095,62 @@
   }
 
   let lastFixtures = [];
+  let lastDraw = null; // { teams, spread, byGrade }
 
-  // 선수별 경기 수 요약 (예: 3경기 16명 · 5경기 2명)
+  // 선수별 경기 수 요약 (예: 3경기 16명 · 4경기 2명 · 상대를 고를 추가 경기 4개)
   function playCount(fixtures) {
     const n = {};
-    fixtures.forEach((f) => f.games.forEach((g) => { n[g.a.id] = (n[g.a.id] || 0) + 1; n[g.b.id] = (n[g.b.id] || 0) + 1; }));
+    let open = 0;
+    fixtures.forEach((f) => f.games.forEach((g) => {
+      [g.a, g.b].forEach((p) => { if (p) n[p.id] = (n[p.id] || 0) + 1; });
+      if (!g.a || !g.b) open += 1;
+    }));
     const by = {};
     Object.values(n).forEach((c) => { by[c] = (by[c] || 0) + 1; });
-    return '선수별 경기 수: ' + Object.keys(by).sort((a, b) => a - b).map((c) => `${c}경기 ${by[c]}명`).join(' · ');
+    return '선수별 경기 수: ' + Object.keys(by).sort((a, b) => a - b).map((c) => `${c}경기 ${by[c]}명`).join(' · ') +
+      (open ? ` · 상대를 고를 추가 경기 ${open}개` : '');
+  }
+
+  // 추가 경기: 인원이 적은 조가 상대를 직접 고른다.
+  function extraHtml(g, fk, gk) {
+    const team = lastDraw.teams[g.pickTeam];
+    const chosen = g[g.pick];
+    const sel = `<select class="xpick" data-xfx="${fk}" data-xg="${gk}" aria-label="${g.pickTeam + 1}조 추가 경기 선수">
+        <option value="">${g.pickTeam + 1}조에서 선택</option>
+        ${team.map((p) => `<option value="${esc(p.id)}" ${chosen && chosen.id === p.id ? 'selected' : ''}>${esc(p.name)} ${p.level || ''}</option>`).join('')}
+      </select>`;
+    const side = (p) => (p ? `<b>${esc(p.name)}</b> ${lv(p.level)}` : '');
+    const left = g.pick === 'a' ? sel : side(g.a);
+    const right = g.pick === 'b' ? sel : side(g.b);
+    const h = g.handicap;
+    return `<div class="pair extra">
+      <span class="who">${left} vs ${right}<span class="tag new">추가 경기</span></span>
+      <span class="hc ${h ? '' : 'none'}">${!g.a || !g.b ? `${g.pickTeam + 1}조에서 상대를 골라 주세요`
+        : h ? `핸디캡(${h.diff}등급 차이) · ${hcText(h)}` : '같은 등급 · 핸디캡 없음'}</span></div>`;
+  }
+
+  function renderTeamDraw() {
+    if (!lastDraw) return;
+    const { teams, spread, byGrade } = lastDraw;
+    const fixtures = lastFixtures;
+    const totalGames = fixtures.reduce((s, f) => s + f.games.length, 0);
+    const minutes = Math.ceil(totalGames / 2) * 12;
+    $('drawResult').innerHTML = `<div class="card">
+        <h2>조 편성 <small>${byGrade ? '등급 맞추기 · ' : '레이팅 기준 무작위 · '}조 평균 레이팅 차이 ${spread}</small></h2>
+        <div class="teams">${teams.map((t, i) => `<div class="team">
+          <h3>${i + 1}조 <span>A ${t.filter((p) => p.level === 'A').length} · B ${t.filter((p) => p.level === 'B').length}${t.some((p) => p.level !== 'A' && p.level !== 'B') ? ` · 없음 ${t.filter((p) => p.level !== 'A' && p.level !== 'B').length}` : ''} · 평균 ${Math.round(L.avg(t))}</span></h3>
+          <ol>${t.map((p) => `<li>${esc(p.name)} ${lv(p.level)}</li>`).join('')}</ol></div>`).join('')}</div>
+        <button class="btn block ghost" data-redraw>다시 뽑기</button>
+      </div>
+      <div class="card">
+        <h2>조별 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
+        <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙습니다. 인원이 많은 조의 남는 선수는 추가 경기를 하고, 상대는 인원이 적은 조에서 직접 고릅니다.
+          등급이 다르면 등급이 높은 선수가 드롭과 기술 1개(2등급 차이면 2개)를 금지합니다.</p>
+        <p class="muted" style="margin:6px 0 0">${esc(playCount(fixtures))}</p>
+        ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조
+            <button class="mini" data-fx="${k}">결과 입력</button></h4>
+          ${f.games.map((g, gk) => (g.extra ? extraHtml(g, k, gk) : pairHtml(g.a, g.b, g.handicap))).join('')}</div>`).join('')}
+      </div>`;
   }
 
   function draw() {
@@ -1120,26 +1168,9 @@
       }
       const byGrade = today_.grade !== false;
       const { teams, spread } = byGrade ? L.drawTeamsByGrade(players, n) : L.drawTeams(players, n);
-      const fixtures = L.teamFixtures(teams);
-      lastFixtures = fixtures;
-      const totalGames = fixtures.reduce((s, f) => s + f.games.length, 0);
-      const minutes = Math.ceil(totalGames / 2) * 12;
-      out.innerHTML = `<div class="card">
-          <h2>조 편성 <small>${byGrade ? '등급 맞추기 · ' : '레이팅 기준 무작위 · '}조 평균 레이팅 차이 ${spread}</small></h2>
-          <div class="teams">${teams.map((t, i) => `<div class="team">
-            <h3>${i + 1}조 <span>A ${t.filter((p) => p.level === 'A').length} · B ${t.filter((p) => p.level === 'B').length}${t.some((p) => p.level !== 'A' && p.level !== 'B') ? ` · 없음 ${t.filter((p) => p.level !== 'A' && p.level !== 'B').length}` : ''} · 평균 ${Math.round(L.avg(t))}</span></h3>
-            <ol>${t.map((p) => `<li>${esc(p.name)} ${lv(p.level)}</li>`).join('')}</ol></div>`).join('')}</div>
-          <button class="btn block ghost" data-redraw>다시 뽑기</button>
-        </div>
-        <div class="card">
-          <h2>조별 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
-          <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙습니다. 인원이 적은 조는 1번 선수가 남는 선수와 한 경기 더 합니다.
-            등급이 다르면 등급이 높은 선수가 드롭과 기술 1개(2등급 차이면 2개)를 금지합니다.</p>
-          <p class="muted" style="margin:6px 0 0">${esc(playCount(fixtures))}</p>
-          ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조
-              <button class="mini" data-fx="${k}">결과 입력</button></h4>
-            ${f.games.map((g) => pairHtml(g.a, g.b, g.handicap, g.extra ? '<span class="tag new">추가 경기</span>' : '')).join('')}</div>`).join('')}
-        </div>`;
+      lastDraw = { teams, spread, byGrade };
+      lastFixtures = L.teamFixtures(teams);
+      renderTeamDraw();
     } else {
       const { pairs, rest } = L.suggestPairs(players, view.stats);
       out.innerHTML = `<div class="card">
@@ -1423,6 +1454,14 @@
       today_.teams = Number(b.dataset.n); saveToday(); renderAttendance(); $('drawResult').innerHTML = '';
     });
     $('drawBtn').addEventListener('click', draw);
+    $('drawResult').addEventListener('change', (e) => {
+      const sel = e.target.closest('.xpick');
+      if (!sel || !lastDraw) return;
+      const g = lastFixtures[Number(sel.dataset.xfx)].games[Number(sel.dataset.xg)];
+      const p = lastDraw.teams[g.pickTeam].find((x) => x.id === sel.value) || null;
+      L.pickExtra(g, p);
+      renderTeamDraw();
+    });
     $('gradeOpt').addEventListener('change', () => {
       today_.grade = $('gradeOpt').checked; saveToday(); $('drawResult').innerHTML = '';
     });
