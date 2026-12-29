@@ -199,6 +199,28 @@
   .prz-rank { border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 10px; cursor: pointer; }
   .prz-rank.on { border-color: var(--ink); box-shadow: 0 0 0 2px rgba(20,33,61,.12); }
   .prz-w { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+  /* 누르는 순간 반응 */
+  button, a.btn { -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer;
+    transition: transform .08s ease, filter .08s ease, background-color .12s ease; }
+  button:not(:disabled):active, a.btn:active { transform: scale(.96); filter: brightness(.9); }
+  :focus:not(:focus-visible) { outline: none; }
+  :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  /* 기다리는 동안 */
+  .is-busy { pointer-events: none; opacity: .75; position: relative; }
+  .is-busy::after { content: ''; display: inline-block; width: 14px; height: 14px; margin-left: 8px; vertical-align: -2px;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+  .mini.is-busy::after, .chip.is-busy::after { width: 10px; height: 10px; margin-left: 5px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #netbar { position: fixed; left: 0; right: 0; top: 0; height: 3px; z-index: 200; pointer-events: none; opacity: 0;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 40% 100%; background-repeat: no-repeat;
+    transition: opacity .15s; }
+  body.net-busy #netbar { opacity: 1; animation: netbar 1s linear infinite; }
+  @keyframes netbar { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .is-busy::after { animation: none; border-right-color: currentColor; opacity: .6; }
+    body.net-busy #netbar { animation: none; background: var(--accent); }
+    button, a.btn { transition: none; }
+  }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -394,6 +416,7 @@
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"></div>
+<div id="netbar" aria-hidden="true"></div>
 <datalist id="memberList"></datalist>
 <div class="viewer" id="viewer" role="dialog" aria-label="기록 사진 크게 보기"></div>
 <input type="file" id="uplFile" accept="image/*" multiple hidden>

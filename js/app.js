@@ -44,8 +44,52 @@
     try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); return true; } catch (e) { return false; }
   }
 
+  // ---- 버튼 대기 표시: 서버에 보내는 동안 누른 버튼에 빙글 표시, 화면 위에 진행 막대 ----
+  let pressed = null;
+  let pressedAt = 0;
+  let pending = 0;
+  let busyBtn = null;
+  let busyTimer = null;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button, a.btn');
+    if (b) { pressed = b; pressedAt = Date.now(); }
+  }, true);
+
+  function busyStart() {
+    pending += 1;
+    clearTimeout(busyTimer);
+    document.body.classList.add('net-busy');
+    if (!busyBtn && pressed && pressed.isConnected && Date.now() - pressedAt < 120000) {
+      busyBtn = pressed;
+      busyBtn.classList.add('is-busy');
+      busyBtn.setAttribute('aria-busy', 'true');
+    }
+  }
+
+  function busyEnd() {
+    pending = Math.max(0, pending - 1);
+    if (pending) return;
+    // 저장 뒤 바로 이어지는 새로고침까지 한 번에 보이도록 잠깐 기다렸다 끈다
+    busyTimer = setTimeout(() => {
+      if (pending) return;
+      document.body.classList.remove('net-busy');
+      if (busyBtn) { busyBtn.classList.remove('is-busy'); busyBtn.removeAttribute('aria-busy'); }
+      busyBtn = null;
+      pressed = null;
+    }, 250);
+  }
+
+  async function tracked(fn) {
+    busyStart();
+    try { return await fn(); } finally { busyEnd(); }
+  }
+
   async function loadAll() {
     if (DEMO) return demoRead();
+    return tracked(loadAllNet);
+  }
+
+  async function loadAllNet() {
     const res = await fetch(API + '?action=all', { cache: 'no-store' });
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || '불러오기 실패');
@@ -61,7 +105,11 @@
   }
 
   async function post(payload) {
-    if (DEMO) return demoPost(payload);
+    if (DEMO) return tracked(async () => { await new Promise((r) => setTimeout(r, 150)); return demoPost(payload); });
+    return tracked(() => postNet(payload));
+  }
+
+  async function postNet(payload) {
     const res = await fetch(API, { method: 'POST', body: JSON.stringify(payload) });
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || '저장 실패');
