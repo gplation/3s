@@ -35,9 +35,9 @@ const DEVICE_HEADERS = ['id', 'status', 'question', 'choice', 'userAgent', 'crea
 
 // 접속 퀴즈: answer 1개 + wrong 중에서 무작위 3개를 섞어 4지선다로 낸다.
 const QUIZ = [
-  { id: 'president', q: '2026년 3S 회장의 이름은?', answer: '김용준',
+  { id: 'president', q: '2027년 3S 회장의 이름은?', answer: '김용준',
     wrong: ['배용준', '정호섭', '김미향', '유재석', '손흥민', '이문희', '강호동', '박동식'] },
-  { id: 'secretary', q: '2026년 3S 총무의 이름은?', answer: '최성원',
+  { id: 'secretary', q: '2027년 3S 총무의 이름은?', answer: '최성원',
     wrong: ['최민식', '김정헌', '표종선', '박지성', '김성훈', '이상묵', '신동엽'] },
   { id: 'company', q: '3S는 어느 회사의 동호회인가요?', answer: '삼성전자',
     wrong: ['LG전자', 'SK하이닉스', '수원매탄전자', '현대자동차', '삼성물산'] },
