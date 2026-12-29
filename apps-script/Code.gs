@@ -7,7 +7,9 @@
  * 4) 배포 > 새 배포 > 유형: 웹 앱, 실행 계정: 나, 액세스 권한: 모든 사용자 로 배포한다.
  * 5) 나온 웹 앱 URL(.../exec)을 config.js 의 API_URL 에 넣는다.
  *
- * 관리자 PIN(오래된 기록 삭제용): 프로젝트 설정 > 스크립트 속성 에 ADMIN_PIN 을 추가한다.
+ * 관리자 PIN: 프로젝트 설정 > 스크립트 속성 에 ADMIN_PIN 을 추가한다.
+ *   - 입력 후 10분이 지난 경기 기록 삭제
+ *   - 오늘이 아닌 날짜 출석, 운동 시간(17~22시) 밖 출석, 둘째 금요일이 아닌 날의 정모 출석
  * 탈퇴 회원: members 시트의 active 칸을 FALSE 로 바꾸면 목록에서 숨겨진다(지난 기록은 레이팅 계산에 그대로 쓰인다).
  * 기본 기록: 시트가 비어 있을 때 웹페이지의 '기본 기록 올리기' 버튼으로 회원·경기 기록을 한 번에 넣을 수 있다.
  * 출석: attendance 시트는 처음 출석할 때 자동으로 만들어진다.
@@ -185,8 +187,7 @@ function deleteMatch(body) {
     if (String(values[r][idCol]) !== String(body.id)) continue;
     const created = new Date(values[r][createdCol]);
     const recent = (Date.now() - created.getTime()) / 60000 <= SELF_DELETE_MINUTES;
-    const pin = PropertiesService.getScriptProperties().getProperty('ADMIN_PIN');
-    if (!recent && !(pin && String(body.pin) === pin)) {
+    if (!recent && !(body.pin && pinOk(body.pin))) {
       throw new Error('입력 후 ' + SELF_DELETE_MINUTES + '분이 지난 기록은 관리자 PIN이 필요합니다.');
     }
     sh.deleteRow(r + 1);
@@ -205,11 +206,51 @@ function checkIn(body) {
   if (KINDS.indexOf(kind) < 0) throw new Error('모임 종류는 운동 또는 정모입니다.');
   if (!readRows(MEMBERS).some((m) => m.id === memberId)) throw new Error('회원을 찾을 수 없습니다.');
   sheetOf(ATTEND, ATTEND_HEADERS);
-  const dup = readRows(ATTEND).some((a) => a.date === date && a.memberId === memberId);
+  const rows = readRows(ATTEND);
+  const dup = rows.some((a) => a.date === date && a.memberId === memberId);
   if (dup) return { ok: true, already: true };
+  const now = new Date();
+  const rule = attendRule({
+    date, kind,
+    today: Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd'),
+    minutes: Number(Utilities.formatDate(now, 'Asia/Seoul', 'H')) * 60 + Number(Utilities.formatDate(now, 'Asia/Seoul', 'm')),
+    meetExists: rows.some((a) => a.date === date && a.kind === '정모'),
+  });
+  if (!rule.ok) {
+    if (!body.pin) throw new Error(rule.reason);
+    if (!pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  }
   const row = { id: newId(), date, memberId, kind, createdAt: new Date().toISOString() };
   appendRows(ATTEND, ATTEND_HEADERS, [row]);
   return { ok: true, attendance: row };
+}
+
+// js/logic.js 의 attendRule 과 같은 규칙
+function attendRule(o) {
+  if (o.date !== o.today) {
+    return { ok: false, reason: '오늘이 아닌 날짜는 관리자 비밀번호가 있어야 출석할 수 있습니다. (취소는 가능)' };
+  }
+  if (o.kind === '정모') {
+    if (isSecondFriday(o.date) || o.meetExists) return { ok: true };
+    return { ok: false, reason: '둘째 금요일이 아닌 날을 정모로 바꾸려면 관리자 비밀번호가 필요합니다.' };
+  }
+  if (o.minutes < 17 * 60 || o.minutes >= 22 * 60) {
+    return { ok: false, reason: '운동 출석은 17:00~22:00에만 할 수 있습니다.' };
+  }
+  return { ok: true };
+}
+
+function isSecondFriday(date) {
+  const p = date.split('-').map(Number);
+  const d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+  return d.getUTCDay() === 5 && p[2] >= 8 && p[2] <= 14;
+}
+
+// 관리자 비밀번호: 스크립트 속성 ADMIN_PIN (대소문자·앞뒤 공백 무시)
+function pinOk(pin) {
+  const want = PropertiesService.getScriptProperties().getProperty('ADMIN_PIN');
+  if (!want) throw new Error('관리자 비밀번호가 설정되지 않았습니다. (Apps Script 스크립트 속성 ADMIN_PIN)');
+  return String(pin || '').trim().toUpperCase() === String(want).trim().toUpperCase();
 }
 
 function cancelCheckIn(body) {

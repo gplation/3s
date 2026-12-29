@@ -140,6 +140,8 @@
   .chip small { color: var(--muted); font-size: 11px; font-weight: 600; }
   #ciHint { margin: 8px 0 0; color: var(--win); font-weight: 600; }
   #ciHint.warn { color: #a14400; }
+  #ciRule:empty { display: none; }
+  #ciRule { color: #a14400; }
   #ciBtn { font-size: 17px; padding: 16px; }
   .ci-top { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; align-items: end; }
   .hidden { display: none !important; }
@@ -197,7 +199,7 @@
   <section data-panel="attend" class="hidden">
     <div class="banner hidden" id="ciDeploy">출석 기록을 저장하려면 Apps Script 를 새 버전으로 다시 배포해야 합니다. (배포 → 배포 관리 → 수정 → 새 버전)</div>
     <div class="card">
-      <h2>출석 체크 <small>수·금 18:00~21:00 · 둘째 금요일 정모</small></h2>
+      <h2>출석 체크 <small>운동 출석 17:00~22:00 · 정모는 언제든</small></h2>
       <div class="ci-top">
         <div><label class="f" for="ciDate">날짜</label><input type="date" id="ciDate"></div>
         <div><label class="f">모임</label>
@@ -207,6 +209,7 @@
       <label class="f" for="ciMe">내 이름 <span class="muted" style="font-weight:500">(이 기기에 기억됩니다)</span></label>
       <select id="ciMe"></select>
       <button class="btn block accent" id="ciBtn">출석하기</button>
+      <p class="muted" id="ciRule" style="margin:8px 0 0"></p>
     </div>
     <div class="card">
       <h2>출석 명단 <small id="ciCount"></small></h2>

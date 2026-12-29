@@ -231,6 +231,27 @@
     return { kind: '운동', official: false, label: `${head} · 공식 운동일(수·금)이 아닙니다` };
   }
 
+  // 출석 규칙 (Apps Script 의 attendRule 과 같아야 한다)
+  // - 오늘이 아닌 날짜: 관리자 비밀번호 필요 (취소는 언제든 가능)
+  // - 운동: 17:00~22:00 에만 출석
+  // - 정모: 시간 제한 없음. 둘째 금요일이 아닌 날을 정모로 처음 여는 것은 관리자 비밀번호 필요
+  const OPEN_MIN = 17 * 60;
+  const CLOSE_MIN = 22 * 60;
+
+  function attendRule(o) {
+    if (o.date !== o.today) {
+      return { ok: false, reason: '오늘이 아닌 날짜는 관리자 비밀번호가 있어야 출석할 수 있습니다. (취소는 가능)' };
+    }
+    if (o.kind === '정모') {
+      if (sessionInfo(o.date).kind === '정모' || o.meetExists) return { ok: true };
+      return { ok: false, reason: '둘째 금요일이 아닌 날을 정모로 바꾸려면 관리자 비밀번호가 필요합니다.' };
+    }
+    if (o.minutes < OPEN_MIN || o.minutes >= CLOSE_MIN) {
+      return { ok: false, reason: '운동 출석은 17:00~22:00에만 할 수 있습니다.' };
+    }
+    return { ok: true };
+  }
+
   // 한 달 출석 집계: 회원별 출석 수(정모 포함)와 모임 수
   function monthAttendance(rows, month) {
     const inMonth = rows.filter((a) => String(a.date).slice(0, 7) === month);
@@ -246,7 +267,7 @@
   }
 
   const api = {
-    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, computeStats, ranking, handicapFor,
+    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, computeStats, ranking, handicapFor,
     drawTeams, teamFixtures, suggestPairs, mulberry32, avg,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

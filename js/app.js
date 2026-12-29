@@ -68,6 +68,9 @@
     } else if (p.action === 'addMatches') {
       p.matches.forEach((m, i) => d.matches.push(toRow(m, i)));
     } else if (p.action === 'checkIn') {
+      // 데모 모드는 비밀번호를 확인하지 않는다(실제 확인은 Apps Script 가 한다).
+      const rule = checkinRule(p.date, p.kind);
+      if (!rule.ok && !p.pin) throw new Error(rule.reason);
       if (!d.attendance.some((a) => a.date === p.date && a.memberId === p.memberId)) {
         d.attendance.push({ id: newId(), date: p.date, memberId: p.memberId, kind: p.kind, createdAt: new Date(now).toISOString() });
       }
@@ -611,6 +614,18 @@
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
+  function nowMinutes() {
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes();
+  }
+
+  function checkinRule(date, kind) {
+    return L.attendRule({
+      date, kind, today: today(), minutes: nowMinutes(),
+      meetExists: data.attendance.some((a) => a.date === date && a.kind === '정모'),
+    });
+  }
+
   function attendLine(id) {
     const mine = data.attendance.filter((a) => a.memberId === id);
     if (!mine.length) return '';
@@ -636,10 +651,14 @@
 
     const list = attendOn(date);
     const mine = list.find((a) => a.memberId === $('ciMe').value);
+    const rule = checkinRule(date, kind);
     const btn = $('ciBtn');
-    btn.classList.toggle('accent', !mine);
-    btn.classList.toggle('ghost', !!mine);
-    btn.textContent = mine ? `출석 완료 ${hhmm(mine.createdAt)} · 누르면 취소` : `${kind === '정모' ? '정모' : '운동'} 출석하기`;
+    btn.classList.toggle('accent', !mine && rule.ok);
+    btn.classList.toggle('ghost', !!mine || !rule.ok);
+    if (mine) btn.textContent = `출석 완료 ${hhmm(mine.createdAt)} · 누르면 취소`;
+    else if (rule.ok) btn.textContent = `${kind === '정모' ? '정모' : '운동'} 출석하기`;
+    else btn.textContent = '관리자 비밀번호로 출석';
+    $('ciRule').textContent = !mine && !rule.ok ? rule.reason : '';
 
     $('ciCount').textContent = `${list.length}명`;
     $('ciList').innerHTML = list.length
@@ -670,6 +689,12 @@
     if (!date) return toast('날짜를 선택해 주세요');
     const mine = attendOn(date).find((a) => a.memberId === memberId);
     if (mine && !confirm(`${nameOf(memberId)} 님의 ${date} 출석을 취소할까요?`)) return;
+    let pin;
+    const kind = kindOf(date);
+    if (!mine && !checkinRule(date, kind).ok) {
+      pin = prompt('관리자 비밀번호를 입력해 주세요');
+      if (!pin) return;
+    }
     const btn = $('ciBtn');
     btn.disabled = true;
     try {
@@ -677,7 +702,7 @@
         await post({ action: 'cancelCheckIn', date, memberId });
         toast('출석을 취소했습니다');
       } else {
-        await post({ action: 'checkIn', date, memberId, kind: kindOf(date) });
+        await post({ action: 'checkIn', date, memberId, kind, pin });
         toast(`${nameOf(memberId)} 님 출석 완료`);
       }
       await refresh();
@@ -702,6 +727,8 @@
       renderCheckin();
     });
     $('ciBtn').addEventListener('click', toggleCheckin);
+    // 17시·22시가 지나면 버튼 상태가 바뀌도록 1분마다 다시 그린다.
+    setInterval(() => { if (currentTab === 'attend') renderCheckin(); }, 60000);
     $('ciToDraw').addEventListener('click', () => {
       today_.ids = attendOn($('ciDate').value).map((a) => a.memberId).filter((id) => view.stats[id]);
       saveToday();
