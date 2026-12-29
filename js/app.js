@@ -161,6 +161,7 @@
     renderCheckin();
     renderTeamPhoto();
     if (viewer) renderViewer();
+    if (!lastDraw && today_.mode === 'team') restoreDraw();
   }
 
   // ---------------- 탭 ----------------
@@ -1111,22 +1112,71 @@
       (open ? ` · 상대를 고를 추가 경기 ${open}개` : '');
   }
 
-  // 추가 경기: 인원이 적은 조가 상대를 직접 고른다.
-  function extraHtml(g, fk, gk) {
-    const team = lastDraw.teams[g.pickTeam];
-    const chosen = g[g.pick];
-    const sel = `<select class="xpick" data-xfx="${fk}" data-xg="${gk}" aria-label="${g.pickTeam + 1}조 추가 경기 선수">
-        <option value="">${g.pickTeam + 1}조에서 선택</option>
-        ${team.map((p) => `<option value="${esc(p.id)}" ${chosen && chosen.id === p.id ? 'selected' : ''}>${esc(p.name)} ${p.level || ''}</option>`).join('')}
-      </select>`;
-    const side = (p) => (p ? `<b>${esc(p.name)}</b> ${lv(p.level)}` : '');
-    const left = g.pick === 'a' ? sel : side(g.a);
-    const right = g.pick === 'b' ? sel : side(g.b);
+  // ---- 대진 저장/복원 (새로고침해도 그날 편성과 수정한 대진이 남는다) ----
+  const DRAW_KEY = 'squash3s_draw_v1';
+
+  function saveDraw() {
+    if (!lastDraw) return;
+    const id = (p) => (p ? p.id : null);
+    const ser = {
+      date: today(), byGrade: lastDraw.byGrade, spread: lastDraw.spread,
+      teams: lastDraw.teams.map((t) => t.map(id)),
+      fixtures: lastFixtures.map((f) => ({ i: f.i, j: f.j, edit: !!f.edit, edited: !!f.edited, games: f.games.map((g) => ({
+        a: id(g.a), b: id(g.b), extra: !!g.extra, pick: g.pick, pickTeam: g.pickTeam,
+        h: g.handicap ? { diff: g.handicap.diff, bans: g.handicap.bans, strong: g.handicap.strong.id } : null,
+      })) })),
+    };
+    try { localStorage.setItem(DRAW_KEY, JSON.stringify(ser)); } catch (e) { /* ignore */ }
+  }
+
+  function restoreDraw() {
+    let ser;
+    try { ser = JSON.parse(localStorage.getItem(DRAW_KEY) || 'null'); } catch (e) { return; }
+    if (!ser || ser.date !== today()) return;
+    const P = (pid) => {
+      const st = pid && view.stats[pid];
+      return st ? { id: st.id, name: st.name, rating: st.rating, level: st.level } : null;
+    };
+    const teams = ser.teams.map((t) => t.map(P).filter(Boolean));
+    lastDraw = { teams, spread: ser.spread, byGrade: ser.byGrade };
+    lastFixtures = ser.fixtures.map((f) => ({ i: f.i, j: f.j, edit: f.edit, edited: f.edited, games: f.games.map((g) => {
+      const a = P(g.a);
+      const b = P(g.b);
+      let handicap = null;
+      if (a && b && g.h) {
+        const strong = g.h.strong === a.id ? a : b;
+        handicap = { diff: g.h.diff, bans: g.h.bans, strong, weak: strong === a ? b : a };
+      }
+      return { a, b, extra: g.extra, pick: g.pick, pickTeam: g.pickTeam, handicap };
+    }) }));
+    renderTeamDraw();
+  }
+
+  function playerSelect(team, chosen, fk, gk, side) {
+    return `<select class="xpick" data-e="${fk},${gk},${side}" aria-label="${side === 'a' ? '왼쪽' : '오른쪽'} 선수">
+      <option value="">선택</option>
+      ${team.map((p) => `<option value="${esc(p.id)}" ${chosen && chosen.id === p.id ? 'selected' : ''}>${esc(p.name)} ${p.level || ''}</option>`).join('')}
+    </select>`;
+  }
+
+  function hcLine(g) {
     const h = g.handicap;
-    return `<div class="pair extra">
-      <span class="who">${left} vs ${right}<span class="tag new">추가 경기</span></span>
-      <span class="hc ${h ? '' : 'none'}">${!g.a || !g.b ? `${g.pickTeam + 1}조에서 상대를 골라 주세요`
-        : h ? `핸디캡(${h.diff}등급 차이) · ${hcText(h)}` : '같은 등급 · 핸디캡 없음'}</span></div>`;
+    if (!g.a || !g.b) return '<span class="hc none">선수를 골라 주세요</span>';
+    return `<span class="hc ${h ? '' : 'none'}">${h ? `핸디캡(${h.diff}등급 차이) · ${hcText(h)}` : '같은 등급 · 핸디캡 없음'}</span>`;
+  }
+
+  function gameHtml(f, fk, g, gk) {
+    const tag = g.extra ? '<span class="tag new">추가 경기</span>' : '';
+    if (f.edit) {
+      return `<div class="pair edit">
+        <span class="who">${playerSelect(lastDraw.teams[f.i], g.a, fk, gk, 'a')} vs ${playerSelect(lastDraw.teams[f.j], g.b, fk, gk, 'b')}${tag}
+          <button class="mini" data-erm="${fk},${gk}" aria-label="이 경기 빼기">빼기</button></span>
+        ${hcLine(g)}</div>`;
+    }
+    const side = (p) => (p ? `<b>${esc(p.name)}</b> ${lv(p.level)}` : '<span class="muted">(선택 필요)</span>');
+    return `<div class="pair ${g.extra ? 'extra' : ''}">
+      <span class="who">${side(g.a)} vs ${side(g.b)}${tag}</span>
+      ${hcLine(g)}</div>`;
   }
 
   function renderTeamDraw() {
@@ -1144,12 +1194,15 @@
       </div>
       <div class="card">
         <h2>조별 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
-        <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙습니다. 인원이 많은 조의 남는 선수는 추가 경기를 하고, 상대는 인원이 적은 조에서 직접 고릅니다.
-          등급이 다르면 등급이 높은 선수가 드롭과 기술 1개(2등급 차이면 2개)를 금지합니다.</p>
+        <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙습니다. 인원이 많은 조의 남는 선수는 인원이 적은 조의 1번 선수와 추가 경기를 합니다.
+          등급이 다르면 등급이 높은 선수가 드롭과 기술 1개(2등급 차이면 2개)를 금지합니다. 조에서 바꾸려면 '대진 수정'을 누르세요.</p>
         <p class="muted" style="margin:6px 0 0">${esc(playCount(fixtures))}</p>
-        ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조
-            <button class="mini" data-fx="${k}">결과 입력</button></h4>
-          ${f.games.map((g, gk) => (g.extra ? extraHtml(g, k, gk) : pairHtml(g.a, g.b, g.handicap))).join('')}</div>`).join('')}
+        ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조${f.edited ? ' <span class="tag hc">수정됨</span>' : ''}
+            <span class="fx-btns"><button class="mini ${f.edit ? 'on' : ''}" data-fedit="${k}">${f.edit ? '수정 완료' : '대진 수정'}</button>
+            <button class="mini" data-fx="${k}">결과 입력</button></span></h4>
+          ${f.games.map((g, gk) => gameHtml(f, k, g, gk)).join('')}
+          ${f.edit ? `<div class="row" style="margin-top:8px"><button class="mini" data-eadd="${k}">+ 경기 추가</button>
+            <button class="mini" data-ereset="${k}">기본 대진으로 되돌리기</button></div>` : ''}</div>`).join('')}
       </div>`;
   }
 
@@ -1171,6 +1224,7 @@
       lastDraw = { teams, spread, byGrade };
       lastFixtures = L.teamFixtures(teams);
       renderTeamDraw();
+      saveDraw();
     } else {
       const { pairs, rest } = L.suggestPairs(players, view.stats);
       out.innerHTML = `<div class="card">
@@ -1454,13 +1508,34 @@
       today_.teams = Number(b.dataset.n); saveToday(); renderAttendance(); $('drawResult').innerHTML = '';
     });
     $('drawBtn').addEventListener('click', draw);
+    // 대진 수정
+    const afterEdit = (f) => { f.edited = true; renderTeamDraw(); saveDraw(); };
     $('drawResult').addEventListener('change', (e) => {
-      const sel = e.target.closest('.xpick');
+      const sel = e.target.closest('[data-e]');
       if (!sel || !lastDraw) return;
-      const g = lastFixtures[Number(sel.dataset.xfx)].games[Number(sel.dataset.xg)];
-      const p = lastDraw.teams[g.pickTeam].find((x) => x.id === sel.value) || null;
-      L.pickExtra(g, p);
-      renderTeamDraw();
+      const [fk, gk, side] = sel.dataset.e.split(',');
+      const f = lastFixtures[Number(fk)];
+      const team = lastDraw.teams[side === 'a' ? f.i : f.j];
+      L.setPlayer(f.games[Number(gk)], side, team.find((x) => x.id === sel.value) || null);
+      afterEdit(f);
+    });
+    $('drawResult').addEventListener('click', (e) => {
+      if (!lastDraw) return;
+      const ed = e.target.closest('[data-fedit]');
+      if (ed) { const f = lastFixtures[Number(ed.dataset.fedit)]; f.edit = !f.edit; renderTeamDraw(); saveDraw(); return; }
+      const rm = e.target.closest('[data-erm]');
+      if (rm) { const [fk, gk] = rm.dataset.erm.split(',').map(Number); lastFixtures[fk].games.splice(gk, 1); return afterEdit(lastFixtures[fk]); }
+      const add = e.target.closest('[data-eadd]');
+      if (add) { const f = lastFixtures[Number(add.dataset.eadd)]; f.games.push({ a: null, b: null, extra: false, handicap: null }); return afterEdit(f); }
+      const rs = e.target.closest('[data-ereset]');
+      if (rs) {
+        const k = Number(rs.dataset.ereset);
+        const f = lastFixtures[k];
+        const fresh = L.teamFixtures([lastDraw.teams[f.i], lastDraw.teams[f.j]])[0];
+        fresh.games.forEach((g) => { if (g.extra) g.pickTeam = g.pickTeam === 0 ? f.i : f.j; });
+        lastFixtures[k] = { i: f.i, j: f.j, edit: true, edited: false, games: fresh.games };
+        renderTeamDraw(); saveDraw();
+      }
     });
     $('gradeOpt').addEventListener('change', () => {
       today_.grade = $('gradeOpt').checked; saveToday(); $('drawResult').innerHTML = '';

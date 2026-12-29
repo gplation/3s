@@ -194,8 +194,7 @@
   }
 
   // 조 대결: 조 안에서 같은 순번끼리 붙인다.
-  // 인원이 다르면 많은 조의 남는 선수는 '추가 경기'를 하고, 상대는 인원이 적은 조가 직접 고른다
-  // (pick: 비어 있는 쪽 'a'|'b', pickTeam: 고를 조 번호). 상대를 고르기 전에는 핸디캡이 없다.
+  // 인원이 다르면 많은 조의 남는 선수는 '추가 경기'를 한다(pick: 적은 조 쪽 'a'|'b', pickTeam: 그 조 번호).
   function teamFixtures(teams, rand) {
     rand = rand || Math.random;
     const fixtures = [];
@@ -205,11 +204,18 @@
         const A = teams[i];
         const B = teams[j];
         const n = Math.max(A.length, B.length);
+        const m = Math.min(A.length, B.length);
         for (let k = 0; k < n; k++) {
-          const a = A[k] || null;
-          const b = B[k] || null;
-          if (a && b) games.push({ a, b, extra: false, handicap: gradeHandicap(a, b, rand) });
-          else if (a || b) games.push({ a, b, extra: true, pick: a ? 'b' : 'a', pickTeam: a ? j : i, handicap: null });
+          let a = A[k] || null;
+          let b = B[k] || null;
+          if (a && b) { games.push({ a, b, extra: false, handicap: gradeHandicap(a, b, rand) }); continue; }
+          // 추가 경기: 기본 상대는 인원이 적은 조의 1번(그다음 2번…) 선수. 조에서 바꿀 수 있다.
+          const pick = a ? 'b' : 'a';
+          const pickTeam = a ? j : i;
+          const short = a ? B : A;
+          const def = m ? short[(k - m) % m] : null;
+          if (pick === 'a') a = def; else b = def;
+          games.push({ a, b, extra: true, pick, pickTeam, handicap: a && b ? gradeHandicap(a, b, rand) : null });
         }
         fixtures.push({ i, j, games });
       }
@@ -217,9 +223,9 @@
     return fixtures;
   }
 
-  // 추가 경기 상대를 고른다 (player 가 null 이면 고르기 전으로 돌린다).
-  function pickExtra(game, player, rand) {
-    game[game.pick] = player || null;
+  // 대진 수정: 경기의 한쪽 선수를 바꾸고 핸디캡을 다시 계산한다 (player 가 null 이면 빈칸).
+  function setPlayer(game, side, player, rand) {
+    game[side] = player || null;
     game.handicap = game.a && game.b ? gradeHandicap(game.a, game.b, rand) : null;
     return game;
   }
@@ -385,7 +391,7 @@
 
   const api = {
     BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, exifDate, fitSize, computeStats, ranking,
-    drawTeams, drawTeamsByGrade, teamFixtures, pickExtra, suggestPairs, mulberry32, avg, gradeHandicap, handicapRule,
+    drawTeams, drawTeamsByGrade, teamFixtures, setPlayer, suggestPairs, mulberry32, avg, gradeHandicap, handicapRule,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SquashLogic = api;
