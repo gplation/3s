@@ -129,11 +129,10 @@
   const lv = (level) => (level === 'A' || level === 'B' ? `<span class="lv ${level}">${level}</span>` : '');
   const nameOf = (id) => (view.stats[id] ? view.stats[id].name : '(알 수 없음)');
 
-  function hcText(h, aName, bName, aRating, bRating) {
+  // 등급 차이 핸디캡: 등급이 높은 선수가 금지할 기술
+  function hcText(h) {
     if (!h) return '';
-    const strong = aRating >= bRating ? aName : bName;
-    const weak = aRating >= bRating ? bName : aName;
-    return `${esc(strong)} ${h.strong}점 · ${esc(weak)} ${h.weak}점`;
+    return `${esc(h.strong.name)}: ${h.bans.map(esc).join('·')} 금지`;
   }
 
   async function refresh(showToast) {
@@ -331,10 +330,13 @@
     const a = view.stats[$('p1').value];
     const b = view.stats[$('p2').value];
     if (!a || !b || a === b) { $('hcHint').textContent = ''; return; }
-    const h = L.handicapFor(a.rating, b.rating);
+    const rule = L.handicapRule(a.level, b.level);
     const rec = a.h2h[b.id] || { w: 0, l: 0 };
     const recText = rec.w + rec.l ? `상대 전적 ${esc(a.name)} ${rec.w}승 ${rec.l}패` : '첫 대결입니다!';
-    $('hcHint').innerHTML = `${recText}<br>${h ? '추천 핸디캡: ' + hcText(h, a.name, b.name, a.rating, b.rating) + ' 먼저 내면 승리' : '레이팅이 비슷해 핸디캡 없이 진행해도 됩니다.'}`;
+    const strong = rule && (rule.strongIsA ? a : b);
+    $('hcHint').innerHTML = `${recText}<br>${rule
+      ? `등급 ${rule.diff}단계 차이 핸디캡: ${esc(strong.name)} 드롭 금지 + 발리·크로스·드라이브·보스트 중 ${rule.diff}개 금지`
+      : '같은 등급이라 핸디캡 없이 진행합니다.'}`;
   }
 
   async function saveMatch() {
@@ -406,21 +408,26 @@
     const b = L.resolveName(r.b, members);
     const s1 = r.s1 === '' ? NaN : Number(r.s1);
     const s2 = r.s2 === '' ? NaN : Number(r.s2);
-    const errs = [];
-    if (a.empty) errs.push('왼쪽 이름을 입력해 주세요');
-    else if (a.error) errs.push(`왼쪽: ${a.error}`);
-    if (b.empty) errs.push('오른쪽 이름을 입력해 주세요');
-    else if (b.error) errs.push(`오른쪽: ${b.error}`);
-    if (a.member && b.member && a.member.id === b.member.id) errs.push('같은 선수입니다');
+    // hard: 틀린 입력(빨간색), soft: 아직 안 채운 칸(회색)
+    const hard = [];
+    const soft = [];
+    if (a.empty) soft.push('왼쪽 이름을 입력하세요');
+    else if (a.error) hard.push(`왼쪽: ${a.error}`);
+    if (b.empty) soft.push('오른쪽 이름을 입력하세요');
+    else if (b.error) hard.push(`오른쪽: ${b.error}`);
+    if (a.member && b.member && a.member.id === b.member.id) hard.push('같은 선수입니다');
     const scoreOk = Number.isInteger(s1) && Number.isInteger(s2) && s1 >= 0 && s2 >= 0 && s1 <= 99 && s2 <= 99;
-    if (!scoreOk) errs.push('점수를 입력해 주세요');
-    else if (s1 === s2) errs.push('동점은 입력할 수 없습니다');
-    return { a: a.member, b: b.member, s1, s2, errs };
+    if (!scoreOk) {
+      if (r.s1 === '' || r.s2 === '') soft.push('점수를 입력하세요');
+      else hard.push('점수는 0~99 사이로 입력해 주세요');
+    } else if (s1 === s2) hard.push('동점은 입력할 수 없습니다');
+    return { a: a.member, b: b.member, s1, s2, errs: hard.concat(soft), hard };
   }
 
   function rowMsg(st) {
     if (st.blank) return '';
-    if (st.errs.length) return `<span class="bad">${esc(st.errs[0])}</span>`;
+    if (st.hard.length) return `<span class="bad">${esc(st.hard[0])}</span>`;
+    if (st.errs.length) return `<span class="muted">${esc(st.errs[0])}</span>`;
     const w = st.s1 > st.s2 ? st.a : st.b;
     return `<span class="ok">${esc(st.a.name)} vs ${esc(st.b.name)} · <b>${esc(w.name)} 승</b></span>`;
   }
@@ -1056,7 +1063,7 @@
       const t = JSON.parse(localStorage.getItem(TODAY_KEY) || '{}');
       if (t.date === today()) return t;
     } catch (e) { /* ignore */ }
-    return { date: today(), ids: [], mode: 'team', teams: 4 };
+    return { date: today(), ids: [], mode: 'team', teams: 4, grade: true };
   }
 
   function saveToday() {
@@ -1073,6 +1080,7 @@
     document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === today_.mode));
     document.querySelectorAll('#teamSeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === today_.teams));
     $('teamOpts').classList.toggle('hidden', today_.mode !== 'team');
+    $('gradeOpt').checked = today_.grade !== false;
   }
 
   function attendees() {
@@ -1083,10 +1091,19 @@
   function pairHtml(a, b, h, extra) {
     return `<div class="pair">
       <span class="who"><b>${esc(a.name)}</b> ${lv(a.level)} vs <b>${esc(b.name)}</b> ${lv(b.level)}${extra || ''}</span>
-      <span class="hc ${h ? '' : 'none'}">${h ? '핸디캡: ' + hcText(h, a.name, b.name, a.rating, b.rating) : '핸디캡 없음'}</span></div>`;
+      <span class="hc ${h ? '' : 'none'}">${h ? `핸디캡(${h.diff}등급 차이) · ${hcText(h)}` : '같은 등급 · 핸디캡 없음'}</span></div>`;
   }
 
   let lastFixtures = [];
+
+  // 선수별 경기 수 요약 (예: 3경기 16명 · 5경기 2명)
+  function playCount(fixtures) {
+    const n = {};
+    fixtures.forEach((f) => f.games.forEach((g) => { n[g.a.id] = (n[g.a.id] || 0) + 1; n[g.b.id] = (n[g.b.id] || 0) + 1; }));
+    const by = {};
+    Object.values(n).forEach((c) => { by[c] = (by[c] || 0) + 1; });
+    return '선수별 경기 수: ' + Object.keys(by).sort((a, b) => a - b).map((c) => `${c}경기 ${by[c]}명`).join(' · ');
+  }
 
   function draw() {
     const players = attendees();
@@ -1101,24 +1118,27 @@
         out.innerHTML = `<div class="card empty">${today_.teams}개 조를 만들려면 최소 ${today_.teams * 2}명이 필요합니다.</div>`;
         return;
       }
-      const { teams, spread } = L.drawTeams(players, n);
+      const byGrade = today_.grade !== false;
+      const { teams, spread } = byGrade ? L.drawTeamsByGrade(players, n) : L.drawTeams(players, n);
       const fixtures = L.teamFixtures(teams);
       lastFixtures = fixtures;
       const totalGames = fixtures.reduce((s, f) => s + f.games.length, 0);
       const minutes = Math.ceil(totalGames / 2) * 12;
       out.innerHTML = `<div class="card">
-          <h2>조 편성 <small>조 평균 레이팅 차이 ${spread}</small></h2>
+          <h2>조 편성 <small>${byGrade ? '등급 맞추기 · ' : '레이팅 기준 무작위 · '}조 평균 레이팅 차이 ${spread}</small></h2>
           <div class="teams">${teams.map((t, i) => `<div class="team">
-            <h3>${i + 1}조 <span>평균 ${Math.round(L.avg(t))}</span></h3>
+            <h3>${i + 1}조 <span>A ${t.filter((p) => p.level === 'A').length} · B ${t.filter((p) => p.level === 'B').length}${t.some((p) => p.level !== 'A' && p.level !== 'B') ? ` · 없음 ${t.filter((p) => p.level !== 'A' && p.level !== 'B').length}` : ''} · 평균 ${Math.round(L.avg(t))}</span></h3>
             <ol>${t.map((p) => `<li>${esc(p.name)} ${lv(p.level)}</li>`).join('')}</ol></div>`).join('')}</div>
           <button class="btn block ghost" data-redraw>다시 뽑기</button>
         </div>
         <div class="card">
           <h2>조별 대진 <small>${totalGames}경기 · 코트 2면 기준 약 ${minutes}분</small></h2>
-          <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙어서, 비슷한 실력끼리 경기합니다.</p>
+          <p class="muted" style="margin:0">조 안에서 같은 순번끼리 붙습니다. 인원이 적은 조는 1번 선수가 남는 선수와 한 경기 더 합니다.
+            등급이 다르면 등급이 높은 선수가 드롭과 기술 1개(2등급 차이면 2개)를 금지합니다.</p>
+          <p class="muted" style="margin:6px 0 0">${esc(playCount(fixtures))}</p>
           ${fixtures.map((f, k) => `<div class="fx"><h4>${f.i + 1}조 vs ${f.j + 1}조
               <button class="mini" data-fx="${k}">결과 입력</button></h4>
-            ${f.games.map((g) => pairHtml(g.a, g.b, g.handicap)).join('')}</div>`).join('')}
+            ${f.games.map((g) => pairHtml(g.a, g.b, g.handicap, g.extra ? '<span class="tag new">추가 경기</span>' : '')).join('')}</div>`).join('')}
         </div>`;
     } else {
       const { pairs, rest } = L.suggestPairs(players, view.stats);
@@ -1403,6 +1423,9 @@
       today_.teams = Number(b.dataset.n); saveToday(); renderAttendance(); $('drawResult').innerHTML = '';
     });
     $('drawBtn').addEventListener('click', draw);
+    $('gradeOpt').addEventListener('change', () => {
+      today_.grade = $('gradeOpt').checked; saveToday(); $('drawResult').innerHTML = '';
+    });
   }
 
   bind();

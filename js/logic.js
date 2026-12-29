@@ -90,13 +90,32 @@
     });
   }
 
-  // 실력 차이에 따른 목표 점수 추천 (강자 점수 / 약자 점수를 먼저 내면 승리)
-  function handicapFor(ra, rb) {
-    const d = Math.abs(ra - rb);
-    if (d < 100) return null;
-    if (d < 200) return { strong: 11, weak: 9 };
-    if (d < 300) return { strong: 13, weak: 9 };
-    return { strong: 15, weak: 7 };
+  // 등급 차이 핸디캡 (동호회 방식): 등급이 높은 선수가 기술을 금지한다.
+  // 1등급 차이: 드롭 + (발리·크로스·드라이브·보스트 중 1개) 금지, 2등급 차이: 드롭 + 2개 금지.
+  // 등급 없음은 B 아래 등급으로 본다.
+  const GRADE_RANK = { A: 0, B: 1, '': 2 };
+  const BAN_POOL = ['발리', '크로스', '드라이브', '보스트'];
+
+  function gradeRank(level) {
+    return GRADE_RANK[gradeOf(level)];
+  }
+
+  function gradeHandicap(a, b, rand) {
+    rand = rand || Math.random;
+    const ra = gradeRank(a.level);
+    const rb = gradeRank(b.level);
+    const diff = Math.abs(ra - rb);
+    if (!diff) return null;
+    const strong = ra < rb ? a : b;
+    const weak = ra < rb ? b : a;
+    return { strong, weak, diff, bans: ['드롭'].concat(shuffle(BAN_POOL, rand).slice(0, diff)) };
+  }
+
+  // 한 경기 입력 화면의 안내용 (금지 기술은 정하지 않고 규칙만)
+  function handicapRule(levelA, levelB) {
+    const diff = Math.abs(gradeRank(levelA) - gradeRank(levelB));
+    if (!diff) return null;
+    return { diff, strongIsA: gradeRank(levelA) < gradeRank(levelB) };
   }
 
   function mulberry32(seed) {
@@ -146,17 +165,53 @@
     return { teams: pick.teams, spread: Math.round(pick.spread) };
   }
 
-  // 팀 대결: 팀 안에서 같은 순번(비슷한 레이팅)끼리 붙인다.
-  function teamFixtures(teams) {
+  // 등급 맞추기: A끼리, B끼리(등급 없음끼리) 나눠 조마다 같은 수(±1)로 배치한다.
+  // 같은 등급 안에서는 무작위이고, 여러 번 뽑아 조 평균 레이팅이 고른 결과 중 하나를 고른다.
+  // 조 안의 순서는 등급 → 레이팅 순.
+  function drawTeamsByGrade(players, teamCount, rand) {
+    rand = rand || Math.random;
+    const T = Math.max(2, Math.min(teamCount, players.length));
+    const groups = ['A', 'B', ''].map((g) => players.filter((p) => gradeOf(p.level) === g));
+    const draws = [];
+    for (let t = 0; t < 300; t++) {
+      const teams = Array.from({ length: T }, () => []);
+      groups.forEach((grp) => {
+        const inGroup = Array(T).fill(0);
+        shuffle(grp, rand).forEach((p) => {
+          const order = shuffle([...Array(T).keys()], rand)
+            .sort((x, y) => inGroup[x] - inGroup[y] || teams[x].length - teams[y].length);
+          teams[order[0]].push(p);
+          inGroup[order[0]] += 1;
+        });
+      });
+      teams.forEach((tm) => tm.sort((x, y) => gradeRank(x.level) - gradeRank(y.level) || y.rating - x.rating));
+      const avgs = teams.map(avg);
+      draws.push({ teams, spread: Math.max(...avgs) - Math.min(...avgs) });
+    }
+    draws.sort((x, y) => x.spread - y.spread);
+    const pick = draws[Math.floor(rand() * Math.min(5, draws.length))];
+    return { teams: pick.teams, spread: Math.round(pick.spread) };
+  }
+
+  // 조 대결: 조 안에서 같은 순번끼리 붙인다.
+  // 인원이 다르면 많은 조의 남는 선수는 적은 조의 1번(그다음 2번…) 선수와 한 경기 더 한다.
+  function teamFixtures(teams, rand) {
+    rand = rand || Math.random;
     const fixtures = [];
     for (let i = 0; i < teams.length; i++) {
       for (let j = i + 1; j < teams.length; j++) {
         const games = [];
-        const n = Math.max(teams[i].length, teams[j].length);
+        const A = teams[i];
+        const B = teams[j];
+        const n = Math.max(A.length, B.length);
+        const m = Math.min(A.length, B.length);
         for (let k = 0; k < n; k++) {
-          const a = teams[i][k];
-          const b = teams[j][k];
-          if (a && b) games.push({ a, b, handicap: handicapFor(a.rating, b.rating) });
+          let a = A[k];
+          let b = B[k];
+          let extra = false;
+          if (!a && m) { a = A[(k - m) % m]; extra = true; }
+          if (!b && m) { b = B[(k - m) % m]; extra = true; }
+          if (a && b) games.push({ a, b, extra, handicap: gradeHandicap(a, b, rand) });
         }
         fixtures.push({ i, j, games });
       }
@@ -180,7 +235,7 @@
       }
       const q = pool.splice(bestIdx, 1)[0];
       const h = (stats[p.id] && stats[p.id].h2h[q.id]) || { w: 0, l: 0 };
-      pairs.push({ a: p, b: q, met: h.w + h.l, record: h, handicap: handicapFor(p.rating, q.rating) });
+      pairs.push({ a: p, b: q, met: h.w + h.l, record: h, handicap: gradeHandicap(p, q) });
     }
     return { pairs, rest: pool };
   }
@@ -324,8 +379,8 @@
   }
 
   const api = {
-    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, exifDate, fitSize, computeStats, ranking, handicapFor,
-    drawTeams, teamFixtures, suggestPairs, mulberry32, avg,
+    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, exifDate, fitSize, computeStats, ranking,
+    drawTeams, drawTeamsByGrade, teamFixtures, suggestPairs, mulberry32, avg, gradeHandicap, handicapRule,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SquashLogic = api;
