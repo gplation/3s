@@ -10,6 +10,7 @@
   let data = { members: [], matches: [], attendance: [], photos: [] };
   let attendReady = true; // 예전 Apps Script 는 출석 기록을 주지 않는다
   let photosReady = true; // 예전 Apps Script 는 사진 기록을 주지 않는다
+  let drawsReady = true; // 예전 Apps Script 는 조 대진을 저장하지 않는다
   let view = { stats: {}, matches: [], ranking: [] };
 
   // ---------------- 저장소 ----------------
@@ -24,12 +25,14 @@
         const d = JSON.parse(raw);
         d.attendance = d.attendance || [];
         d.photos = d.photos || [];
+        d.draws = d.draws || [];
         return d;
       }
     } catch (e) { /* ignore */ }
     const d = JSON.parse(JSON.stringify(SEED));
     d.attendance = [];
     d.photos = [];
+    d.draws = [];
     demoWrite(d);
     return d;
   }
@@ -45,9 +48,10 @@
     if (!json.ok) throw new Error(json.error || '불러오기 실패');
     attendReady = Array.isArray(json.attendance);
     photosReady = Array.isArray(json.photos);
+    drawsReady = Array.isArray(json.draws);
     return {
       members: json.members || [], matches: json.matches || [],
-      attendance: json.attendance || [], photos: json.photos || [],
+      attendance: json.attendance || [], photos: json.photos || [], draws: json.draws || [],
     };
   }
 
@@ -81,6 +85,18 @@
       if (!d.attendance.some((a) => a.date === p.date && a.memberId === p.memberId)) {
         d.attendance.push({ id: newId(), date: p.date, memberId: p.memberId, kind: p.kind, createdAt: new Date(now).toISOString() });
       }
+    } else if (p.action === 'saveDraw') {
+      const row = d.draws.find((x) => x.date === p.date);
+      const nowIso = new Date(now).toISOString();
+      if (row) {
+        if (!p.force && Number(p.baseRev) !== Number(row.rev)) return { ok: true, conflict: true, draw: row };
+        row.data = JSON.stringify(p.data); row.rev = String(Number(row.rev) + 1); row.updatedAt = nowIso;
+        demoWrite(d);
+        return { ok: true, rev: Number(row.rev), updatedAt: nowIso };
+      }
+      d.draws.push({ date: p.date, data: JSON.stringify(p.data), rev: '1', updatedAt: nowIso });
+      demoWrite(d);
+      return { ok: true, rev: 1, updatedAt: nowIso };
     } else if (p.action === 'uploadPhoto') {
       if (d.photos.filter((x) => x.date === p.date).length >= 10) throw new Error('한 날짜에는 사진을 10장까지 올릴 수 있습니다.');
       d.photos.push({ id: newId(), date: p.date, fileId: '', src: 'data:' + p.mime + ';base64,' + p.data,
@@ -161,7 +177,7 @@
     renderCheckin();
     renderTeamPhoto();
     if (viewer) renderViewer();
-    if (!lastDraw && today_.mode === 'team') restoreDraw();
+    syncDraw();
   }
 
   // ---------------- 탭 ----------------
@@ -183,6 +199,7 @@
     if (decodeURIComponent(location.hash) !== hash) history.replaceState(null, '', hash);
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
+    if (tab === 'today') setTimeout(pollDraw, 0);
     window.scrollTo(0, 0);
   }
 
@@ -1112,44 +1129,126 @@
       (open ? ` · 상대를 고를 추가 경기 ${open}개` : '');
   }
 
-  // ---- 대진 저장/복원 (새로고침해도 그날 편성과 수정한 대진이 남는다) ----
-  const DRAW_KEY = 'squash3s_draw_v1';
+  // ---- 대진 공유 (시트의 draws 탭에 날짜별로 저장해 모든 회원이 같은 대진을 본다) ----
+  // rev: 시트에 저장된 수정 번호. 다른 사람이 먼저 고쳤으면 저장하지 않고 최신 대진을 불러온다.
+  const DRAW_KEY = 'squash3s_draw_v1'; // 시트 저장이 안 될 때(예전 Apps Script)만 쓰는 이 기기 저장
 
-  function saveDraw() {
-    if (!lastDraw) return;
+  function serializeDraw() {
     const id = (p) => (p ? p.id : null);
-    const ser = {
-      date: today(), byGrade: lastDraw.byGrade, spread: lastDraw.spread,
+    return {
+      byGrade: lastDraw.byGrade, spread: lastDraw.spread,
       teams: lastDraw.teams.map((t) => t.map(id)),
-      fixtures: lastFixtures.map((f) => ({ i: f.i, j: f.j, edit: !!f.edit, edited: !!f.edited, games: f.games.map((g) => ({
+      fixtures: lastFixtures.map((f) => ({ i: f.i, j: f.j, edited: !!f.edited, games: f.games.map((g) => ({
         a: id(g.a), b: id(g.b), extra: !!g.extra, pick: g.pick, pickTeam: g.pickTeam,
         h: g.handicap ? { diff: g.handicap.diff, bans: g.handicap.bans, strong: g.handicap.strong.id } : null,
       })) })),
     };
-    try { localStorage.setItem(DRAW_KEY, JSON.stringify(ser)); } catch (e) { /* ignore */ }
   }
 
-  function restoreDraw() {
-    let ser;
-    try { ser = JSON.parse(localStorage.getItem(DRAW_KEY) || 'null'); } catch (e) { return; }
-    if (!ser || ser.date !== today()) return;
+  function applyDraw(ser, meta) {
     const P = (pid) => {
       const st = pid && view.stats[pid];
       return st ? { id: st.id, name: st.name, rating: st.rating, level: st.level } : null;
     };
-    const teams = ser.teams.map((t) => t.map(P).filter(Boolean));
-    lastDraw = { teams, spread: ser.spread, byGrade: ser.byGrade };
-    lastFixtures = ser.fixtures.map((f) => ({ i: f.i, j: f.j, edit: f.edit, edited: f.edited, games: f.games.map((g) => {
-      const a = P(g.a);
-      const b = P(g.b);
-      let handicap = null;
-      if (a && b && g.h) {
-        const strong = g.h.strong === a.id ? a : b;
-        handicap = { diff: g.h.diff, bans: g.h.bans, strong, weak: strong === a ? b : a };
+    const editing = new Set(lastFixtures.filter((f) => f.edit).map((f) => `${f.i}-${f.j}`));
+    lastDraw = { teams: ser.teams.map((t) => t.map(P).filter(Boolean)), spread: ser.spread, byGrade: ser.byGrade,
+      date: meta.date, rev: meta.rev || 0, updatedAt: meta.updatedAt || '', local: !!meta.local };
+    lastFixtures = ser.fixtures.map((f) => ({ i: f.i, j: f.j, edited: f.edited, edit: editing.has(`${f.i}-${f.j}`),
+      games: f.games.map((g) => {
+        const a = P(g.a);
+        const b = P(g.b);
+        let handicap = null;
+        if (a && b && g.h) {
+          const strong = g.h.strong === a.id ? a : b;
+          handicap = { diff: g.h.diff, bans: g.h.bans, strong, weak: strong === a ? b : a };
+        }
+        return { a, b, extra: g.extra, pick: g.pick, pickTeam: g.pickTeam, handicap };
+      }) }));
+    if (today_.mode === 'team') renderTeamDraw();
+  }
+
+  function applyRow(row) {
+    if (!row) return false;
+    try {
+      applyDraw(JSON.parse(row.data), { date: row.date, rev: Number(row.rev) || 0, updatedAt: row.updatedAt });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  const editingAny = () => lastFixtures.some((f) => f.edit);
+  let drawSaving = Promise.resolve();
+  let drawStatus = '';
+
+  // 바꿀 때마다 시트에 저장한다. 저장은 차례대로 하고, 보낼 때의 최신 상태와 rev 를 쓴다.
+  function saveDraw(force) {
+    if (!lastDraw) return;
+    if (!drawsReady && !DEMO) {
+      try { localStorage.setItem(DRAW_KEY, JSON.stringify({ date: lastDraw.date, ser: serializeDraw() })); } catch (e) { /* ignore */ }
+      return;
+    }
+    drawStatus = '저장 중…';
+    renderDrawStatus();
+    drawSaving = drawSaving.then(async () => {
+      if (!lastDraw) return;
+      try {
+        const r = await post({ action: 'saveDraw', date: lastDraw.date, data: serializeDraw(), baseRev: lastDraw.rev || 0, force: !!force });
+        force = false;
+        if (r.conflict) {
+          lastFixtures.forEach((f) => { f.edit = false; });
+          applyRow(r.draw);
+          toast('다른 사람이 먼저 대진을 바꿨습니다. 최신 대진을 불러왔습니다.');
+        } else {
+          lastDraw.rev = r.rev;
+          lastDraw.updatedAt = r.updatedAt;
+        }
+        drawStatus = '';
+      } catch (e) {
+        drawStatus = '저장 실패: ' + e.message;
       }
-      return { a, b, extra: g.extra, pick: g.pick, pickTeam: g.pickTeam, handicap };
-    }) }));
-    renderTeamDraw();
+      renderDrawStatus();
+    });
+  }
+
+  function drawStatusText() {
+    if (!lastDraw) return '';
+    if (drawStatus) return drawStatus;
+    if (!drawsReady && !DEMO) return '이 기기에만 저장됨 (모두 같이 보려면 Apps Script 를 새 버전으로 배포해야 합니다)';
+    const t = lastDraw.updatedAt ? ` · 마지막 저장 ${hhmm(lastDraw.updatedAt)}` : '';
+    return `모든 회원이 같은 대진을 봅니다${t}`;
+  }
+
+  function renderDrawStatus() {
+    const el = $('drawStatus');
+    if (el) el.textContent = drawStatusText();
+  }
+
+  // 시트의 오늘 대진을 화면에 맞춘다 (수정 중일 때는 기다린다).
+  function syncDraw() {
+    if (!drawsReady && !DEMO) {
+      if (lastDraw) return;
+      try {
+        const loc = JSON.parse(localStorage.getItem(DRAW_KEY) || 'null');
+        if (loc && loc.date === today()) applyDraw(loc.ser, { date: loc.date, local: true });
+      } catch (e) { /* ignore */ }
+      return;
+    }
+    const row = (data.draws || []).filter((d) => d.date === today()).pop();
+    if (!row) return;
+    if (!lastDraw || lastDraw.date !== row.date || ((Number(row.rev) || 0) > (lastDraw.rev || 0) && !editingAny())) applyRow(row);
+  }
+
+  async function pollDraw() {
+    if (DEMO || !drawsReady || currentTab !== 'today' || editingAny() || document.hidden) return;
+    try {
+      const r = await apiGet({ action: 'draw', date: today() });
+      if (r.draw && (!lastDraw || (Number(r.draw.rev) || 0) > (lastDraw.rev || 0)) && !editingAny()) {
+        const first = !lastDraw;
+        applyRow(r.draw);
+        if (!first) toast('대진이 업데이트되었습니다');
+      }
+    } catch (e) { /* 다음에 다시 */ }
   }
 
   function playerSelect(team, chosen, fk, gk, side) {
@@ -1190,6 +1289,7 @@
         <div class="teams">${teams.map((t, i) => `<div class="team">
           <h3>${i + 1}조 <span>A ${t.filter((p) => p.level === 'A').length} · B ${t.filter((p) => p.level === 'B').length}${t.some((p) => p.level !== 'A' && p.level !== 'B') ? ` · 없음 ${t.filter((p) => p.level !== 'A' && p.level !== 'B').length}` : ''} · 평균 ${Math.round(L.avg(t))}</span></h3>
           <ol>${t.map((p) => `<li>${esc(p.name)} ${lv(p.level)}</li>`).join('')}</ol></div>`).join('')}</div>
+        <p class="muted" id="drawStatus" style="margin:10px 0 0">${esc(drawStatusText())}</p>
         <button class="btn block ghost" data-redraw>다시 뽑기</button>
       </div>
       <div class="card">
@@ -1219,12 +1319,14 @@
         out.innerHTML = `<div class="card empty">${today_.teams}개 조를 만들려면 최소 ${today_.teams * 2}명이 필요합니다.</div>`;
         return;
       }
+      if (lastDraw && lastDraw.date === today() && (lastDraw.rev || lastDraw.local)
+        && !confirm('오늘 대진이 이미 있습니다. 새로 뽑으면 모든 회원 화면의 대진이 바뀝니다. 새로 뽑을까요?')) return;
       const byGrade = today_.grade !== false;
       const { teams, spread } = byGrade ? L.drawTeamsByGrade(players, n) : L.drawTeams(players, n);
-      lastDraw = { teams, spread, byGrade };
+      lastDraw = { teams, spread, byGrade, date: today(), rev: lastDraw && lastDraw.date === today() ? lastDraw.rev : 0 };
       lastFixtures = L.teamFixtures(teams);
       renderTeamDraw();
-      saveDraw();
+      saveDraw(true);
     } else {
       const { pairs, rest } = L.suggestPairs(players, view.stats);
       out.innerHTML = `<div class="card">
@@ -1501,13 +1603,16 @@
       const b = e.target.closest('button[data-mode]');
       if (!b) return;
       today_.mode = b.dataset.mode; saveToday(); renderAttendance(); $('drawResult').innerHTML = '';
+      if (today_.mode === 'team' && lastDraw) renderTeamDraw();
     });
     $('teamSeg').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-n]');
       if (!b) return;
-      today_.teams = Number(b.dataset.n); saveToday(); renderAttendance(); $('drawResult').innerHTML = '';
+      today_.teams = Number(b.dataset.n); saveToday(); renderAttendance();
     });
     $('drawBtn').addEventListener('click', draw);
+    // 다른 회원이 바꾼 대진을 30초마다 확인한다(오늘 편성 탭을 보고 있을 때만).
+    setInterval(pollDraw, 30000);
     // 대진 수정
     const afterEdit = (f) => { f.edited = true; renderTeamDraw(); saveDraw(); };
     $('drawResult').addEventListener('change', (e) => {
@@ -1522,7 +1627,7 @@
     $('drawResult').addEventListener('click', (e) => {
       if (!lastDraw) return;
       const ed = e.target.closest('[data-fedit]');
-      if (ed) { const f = lastFixtures[Number(ed.dataset.fedit)]; f.edit = !f.edit; renderTeamDraw(); saveDraw(); return; }
+      if (ed) { const f = lastFixtures[Number(ed.dataset.fedit)]; f.edit = !f.edit; renderTeamDraw(); return; }
       const rm = e.target.closest('[data-erm]');
       if (rm) { const [fk, gk] = rm.dataset.erm.split(',').map(Number); lastFixtures[fk].games.splice(gk, 1); return afterEdit(lastFixtures[fk]); }
       const add = e.target.closest('[data-eadd]');
@@ -1538,7 +1643,7 @@
       }
     });
     $('gradeOpt').addEventListener('change', () => {
-      today_.grade = $('gradeOpt').checked; saveToday(); $('drawResult').innerHTML = '';
+      today_.grade = $('gradeOpt').checked; saveToday();
     });
   }
 

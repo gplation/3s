@@ -16,6 +16,8 @@
  * 기록 사진: 드라이브의 '3S 기록실 사진' 폴더에 저장하고 photos 시트에 기록한다.
  *   이 기능은 드라이브 권한이 필요하므로, 새 코드를 붙여넣은 뒤 setup 을 한 번 실행해 권한을 승인한다.
  *   사진은 '링크가 있는 모든 사용자' 보기로 공유된다(웹페이지에 보여 주기 위해).
+ * 조 대진: 오늘 편성 탭의 조 편성·대진(수정 포함)을 draws 시트에 날짜별로 저장해 모든 회원이 같은 대진을 본다.
+ *   rev(수정 번호)로 동시에 고친 경우를 가려낸다.
  * 접속 퀴즈: 처음 접속한 기기는 4지선다 퀴즈 1문제를 맞혀야 들어온다. 틀리면 devices 시트에 차단으로 기록되고,
  *   관리자 비밀번호(ADMIN_PIN)로 풀 수 있다. 문제는 아래 QUIZ 에서 고친다.
  */
@@ -30,6 +32,9 @@ const PHOTO_HEADERS = ['id', 'date', 'fileId', 'memo', 'uploaderId', 'width', 'h
 const PHOTO_MAX_PER_DATE = 10;
 const PHOTO_MAX_CHARS = 4000000; // base64 기준 약 3MB
 const PHOTO_FOLDER_NAME = '3S 기록실 사진';
+const DRAWS = 'draws';
+const DRAW_HEADERS = ['date', 'data', 'rev', 'updatedAt'];
+const DRAW_MAX_CHARS = 45000;
 const DEVICES = 'devices';
 const DEVICE_HEADERS = ['id', 'status', 'question', 'choice', 'userAgent', 'createdAt', 'updatedAt'];
 
@@ -60,7 +65,8 @@ const SELF_DELETE_MINUTES = 10;
 
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS], [PHOTOS, PHOTO_HEADERS]].forEach(([name, headers]) => {
+  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS], [PHOTOS, PHOTO_HEADERS],
+    [DRAWS, DRAW_HEADERS], [DEVICES, DEVICE_HEADERS]].forEach(([name, headers]) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
     ensureHeaders(sh, headers);
@@ -88,11 +94,13 @@ function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'all';
   if (action === 'quiz') return json(quizQuestion());
   if (action === 'device') return json({ ok: true, status: deviceStatus(String(e.parameter.id || '')) });
+  if (action === 'draw') return json({ ok: true, draw: drawRow(String(e.parameter.date || '')) });
   if (action === 'all') {
     return json({
       ok: true, members: readRows(MEMBERS), matches: readRows(MATCHES),
       attendance: readRows(ATTEND, true),
       photos: readRows(PHOTOS, true),
+      draws: readRows(DRAWS, true).slice(-10),
     });
   }
   return json({ ok: false, error: '알 수 없는 요청입니다.' });
@@ -111,6 +119,7 @@ function doPost(e) {
       case 'importSeed': return json(importSeed(body));
       case 'checkIn': return json(checkIn(body));
       case 'cancelCheckIn': return json(cancelCheckIn(body));
+      case 'saveDraw': return json(saveDraw(body));
       case 'answerQuiz': return json(answerQuiz(body));
       case 'unblockDevice': return json(unblockDevice(body));
       case 'listDevices': return json(listDevices(body));
@@ -310,6 +319,39 @@ function cancelCheckIn(body) {
     }
   }
   return { ok: true, removed };
+}
+
+// ---------- 조 대진 ----------
+
+function drawRow(date) {
+  return readRows(DRAWS, true).filter((d) => d.date === date).pop() || null;
+}
+
+// baseRev 가 지금 저장된 rev 와 다르면(다른 사람이 먼저 고침) 저장하지 않고 최신 대진을 돌려준다.
+// force 는 '새로 뽑기'처럼 일부러 덮어쓸 때만 쓴다.
+function saveDraw(body) {
+  const date = String(body.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('날짜를 확인해 주세요.');
+  const data = JSON.stringify(body.data || null);
+  if (!body.data || data.length > DRAW_MAX_CHARS) throw new Error('대진 내용이 올바르지 않습니다.');
+  const sh = sheetOf(DRAWS, DRAW_HEADERS);
+  const headers = ensureHeaders(sh, DRAW_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const col = (k) => headers.indexOf(k);
+  const now = new Date().toISOString();
+  for (let r = values.length - 1; r >= 1; r--) {
+    if (String(values[r][col('date')]) !== date) continue;
+    const cur = Number(values[r][col('rev')]) || 0;
+    if (!body.force && Number(body.baseRev) !== cur) {
+      return { ok: true, conflict: true, draw: drawRow(date) };
+    }
+    const rev = cur + 1;
+    sh.getRange(r + 1, 1, 1, headers.length).setNumberFormat('@')
+      .setValues([headers.map((h) => ({ date, data, rev: String(rev), updatedAt: now })[h] ?? String(values[r][col(h)]))]);
+    return { ok: true, rev, updatedAt: now };
+  }
+  appendRows(DRAWS, DRAW_HEADERS, [{ date, data, rev: '1', updatedAt: now }]);
+  return { ok: true, rev: 1, updatedAt: now };
 }
 
 // ---------- 접속 퀴즈 ----------
