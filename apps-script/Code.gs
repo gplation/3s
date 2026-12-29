@@ -18,6 +18,7 @@
  *   사진은 '링크가 있는 모든 사용자' 보기로 공유된다(웹페이지에 보여 주기 위해).
  * 조 대진: 오늘 편성 탭의 조 편성·대진(수정 포함)을 draws 시트에 날짜별로 저장해 모든 회원이 같은 대진을 본다.
  *   rev(수정 번호)로 동시에 고친 경우를 가려낸다.
+ * 월별 추첨 상품: 오프라인 추첨 결과(월, 등수, 상품, 수상자)를 prizes 시트에 남긴다. 기록·삭제는 ADMIN_PIN 이 필요하다.
  * 접속 퀴즈: 처음 접속한 기기는 4지선다 퀴즈 1문제를 맞혀야 들어온다. 틀리면 devices 시트에 차단으로 기록되고,
  *   관리자 비밀번호(ADMIN_PIN)로 풀 수 있다. 문제는 아래 QUIZ 에서 고친다.
  */
@@ -35,6 +36,8 @@ const PHOTO_FOLDER_NAME = '3S 기록실 사진';
 const DRAWS = 'draws';
 const DRAW_HEADERS = ['date', 'data', 'rev', 'updatedAt'];
 const DRAW_MAX_CHARS = 45000;
+const PRIZES = 'prizes';
+const PRIZE_HEADERS = ['month', 'rank', 'prize', 'winnerIds', 'winnerNames', 'note', 'updatedAt'];
 const DEVICES = 'devices';
 const DEVICE_HEADERS = ['id', 'status', 'question', 'choice', 'userAgent', 'createdAt', 'updatedAt'];
 
@@ -66,7 +69,7 @@ const SELF_DELETE_MINUTES = 10;
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS], [PHOTOS, PHOTO_HEADERS],
-    [DRAWS, DRAW_HEADERS], [DEVICES, DEVICE_HEADERS]].forEach(([name, headers]) => {
+    [DRAWS, DRAW_HEADERS], [PRIZES, PRIZE_HEADERS], [DEVICES, DEVICE_HEADERS]].forEach(([name, headers]) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
     ensureHeaders(sh, headers);
@@ -101,6 +104,7 @@ function doGet(e) {
       attendance: readRows(ATTEND, true),
       photos: readRows(PHOTOS, true),
       draws: readRows(DRAWS, true).slice(-10),
+      prizes: readRows(PRIZES, true),
     });
   }
   return json({ ok: false, error: '알 수 없는 요청입니다.' });
@@ -120,6 +124,8 @@ function doPost(e) {
       case 'checkIn': return json(checkIn(body));
       case 'cancelCheckIn': return json(cancelCheckIn(body));
       case 'saveDraw': return json(saveDraw(body));
+      case 'savePrizes': return json(savePrizes(body));
+      case 'deletePrizes': return json(deletePrizes(body));
       case 'answerQuiz': return json(answerQuiz(body));
       case 'unblockDevice': return json(unblockDevice(body));
       case 'listDevices': return json(listDevices(body));
@@ -352,6 +358,53 @@ function saveDraw(body) {
   }
   appendRows(DRAWS, DRAW_HEADERS, [{ date, data, rev: '1', updatedAt: now }]);
   return { ok: true, rev: 1, updatedAt: now };
+}
+
+// ---------- 월별 추첨 상품 ----------
+
+function removePrizeRows(month) {
+  const sh = sheetOf(PRIZES, PRIZE_HEADERS);
+  const headers = ensureHeaders(sh, PRIZE_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const col = headers.indexOf('month');
+  let removed = 0;
+  for (let r = values.length - 1; r >= 1; r--) {
+    if (String(values[r][col]) === month) { sh.deleteRow(r + 1); removed += 1; }
+  }
+  return removed;
+}
+
+// 한 달 결과를 통째로 바꾼다. ranks: [{ rank, prize, winners: [memberId] }]
+function savePrizes(body) {
+  if (!body.pin || !pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  const month = String(body.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('월을 확인해 주세요.');
+  const ranks = Array.isArray(body.ranks) ? body.ranks : [];
+  if (!ranks.length || ranks.length > 10) throw new Error('등수를 1개 이상 입력해 주세요.');
+  const members = {};
+  readRows(MEMBERS).forEach((m) => { members[m.id] = m.name; });
+  const now = new Date().toISOString();
+  const rows = ranks.map((r, i) => {
+    const winners = (Array.isArray(r.winners) ? r.winners : []).map(String);
+    if (!winners.length) throw new Error((i + 1) + '번째 등수에 수상자를 골라 주세요.');
+    if (winners.length > 50) throw new Error('수상자가 너무 많습니다.');
+    winners.forEach((id) => { if (!members[id]) throw new Error('회원을 찾을 수 없습니다.'); });
+    return {
+      month, rank: String(Number(r.rank) || i + 1), prize: String(r.prize || '').slice(0, 60),
+      winnerIds: winners.join(','), winnerNames: winners.map((id) => members[id]).join(', '),
+      note: String(body.note || '').slice(0, 100), updatedAt: now,
+    };
+  });
+  removePrizeRows(month);
+  appendRows(PRIZES, PRIZE_HEADERS, rows);
+  return { ok: true, count: rows.length };
+}
+
+function deletePrizes(body) {
+  if (!body.pin || !pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  const month = String(body.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('월을 확인해 주세요.');
+  return { ok: true, removed: removePrizeRows(month) };
 }
 
 // ---------- 접속 퀴즈 ----------

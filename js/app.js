@@ -11,6 +11,7 @@
   let attendReady = true; // 예전 Apps Script 는 출석 기록을 주지 않는다
   let photosReady = true; // 예전 Apps Script 는 사진 기록을 주지 않는다
   let drawsReady = true; // 예전 Apps Script 는 조 대진을 저장하지 않는다
+  let prizesReady = true; // 예전 Apps Script 는 추첨 상품 기록이 없다
   let view = { stats: {}, matches: [], ranking: [] };
 
   // ---------------- 저장소 ----------------
@@ -26,6 +27,7 @@
         d.attendance = d.attendance || [];
         d.photos = d.photos || [];
         d.draws = d.draws || [];
+        d.prizes = d.prizes || [];
         return d;
       }
     } catch (e) { /* ignore */ }
@@ -33,6 +35,7 @@
     d.attendance = [];
     d.photos = [];
     d.draws = [];
+    d.prizes = [];
     demoWrite(d);
     return d;
   }
@@ -49,9 +52,11 @@
     attendReady = Array.isArray(json.attendance);
     photosReady = Array.isArray(json.photos);
     drawsReady = Array.isArray(json.draws);
+    prizesReady = Array.isArray(json.prizes);
     return {
       members: json.members || [], matches: json.matches || [],
       attendance: json.attendance || [], photos: json.photos || [], draws: json.draws || [],
+      prizes: json.prizes || [],
     };
   }
 
@@ -84,6 +89,16 @@
       if (!rule.ok && !p.pin) throw new Error(rule.reason);
       if (!d.attendance.some((a) => a.date === p.date && a.memberId === p.memberId)) {
         d.attendance.push({ id: newId(), date: p.date, memberId: p.memberId, kind: p.kind, createdAt: new Date(now).toISOString() });
+      }
+    } else if (p.action === 'savePrizes' || p.action === 'deletePrizes') {
+      if (!p.pin) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+      d.prizes = d.prizes.filter((x) => x.month !== p.month);
+      if (p.action === 'savePrizes') {
+        const nm = {};
+        d.members.forEach((m) => { nm[m.id] = m.name; });
+        p.ranks.forEach((r, i) => d.prizes.push({ month: p.month, rank: String(r.rank || i + 1), prize: r.prize || '',
+          winnerIds: r.winners.join(','), winnerNames: r.winners.map((id) => nm[id]).join(', '), note: p.note || '',
+          updatedAt: new Date(now).toISOString() }));
       }
     } else if (p.action === 'saveDraw') {
       const row = d.draws.find((x) => x.date === p.date);
@@ -170,6 +185,7 @@
     $('seedInfo').textContent = `회원 ${SEED.members.length}명 · 경기 ${SEED.matches.length}개`;
     $('memberList').innerHTML = activeMembers().map((m) => `<option value="${esc(m.name)}"></option>`).join('');
     renderRanking();
+    renderPrizes();
     renderTeamRows(true);
     renderInputSelects();
     renderLog();
@@ -302,6 +318,7 @@
         <div class="seg">${['A', 'B', ''].map((g) => `<button data-grade="${g}" data-gid="${esc(s.id)}" class="${s.level === g ? 'on' : ''}">${g || '없음'}</button>`).join('')}</div></div>
       ${chartSvg(s.history)}
       ${attendLine(s.id)}
+      ${prizeLine(s.id)}
       ${s.upsets ? `<p class="muted">상위 레이팅 상대를 이긴 언더독 승리 ${s.upsets}회</p>` : ''}
       <h3 style="font-size:15px;margin:16px 0 4px">상대 전적</h3>
       ${h2h.length ? `<table><tbody>${h2h.map((r) => `<tr>
@@ -327,6 +344,7 @@
 
   function closeSheet() {
     upl = null;
+    prz = null;
     $('sheetBg').classList.remove('show');
     $('sheet').classList.remove('show');
   }
@@ -913,6 +931,206 @@
       if (e.target.closest('[data-tphide]')) { tPhoto.hidden[$('tDate').value] = true; return renderTeamPhoto(); }
     });
     $('tDate').addEventListener('change', () => { tPhoto.idx = 0; renderTeamPhoto(); });
+  }
+
+  // ---------------- 월별 추첨 상품 ----------------
+  // 추첨은 오프라인으로 하고, 결과(월·등수·상품·수상자)만 기록한다. 기록·삭제는 관리자 비밀번호.
+
+  function prizeMonths() {
+    const by = {};
+    (data.prizes || []).forEach((r) => {
+      const m = (by[r.month] = by[r.month] || { month: r.month, note: r.note || '', ranks: [] });
+      m.ranks.push({ rank: Number(r.rank) || 1, prize: r.prize || '',
+        winners: String(r.winnerIds || '').split(',').filter(Boolean) });
+    });
+    return Object.values(by).sort((a, b) => (a.month < b.month ? 1 : -1))
+      .map((m) => Object.assign(m, { ranks: m.ranks.sort((a, b) => a.rank - b.rank) }));
+  }
+
+  const monthLabel = (m) => `${m.slice(0, 4)}년 ${Number(m.slice(5, 7))}월`;
+
+  function renderPrizes() {
+    const box = $('prizeList');
+    if (!box) return;
+    const months = prizeMonths();
+    $('prizeDeploy').classList.toggle('hidden', prizesReady || DEMO);
+    box.innerHTML = months.length ? months.map((m) => `<div class="prize-m">
+        <div class="prize-h"><b>${monthLabel(m.month)}</b><button class="mini" data-pedit="${esc(m.month)}">수정</button></div>
+        ${m.ranks.map((r) => `<div class="prize-r"><span class="prize-rank r${r.rank > 2 ? 3 : r.rank}">${r.rank}등</span>
+          <div><b>${esc(r.prize || '상품')}</b> <span class="muted">${r.winners.length}명</span>
+          <div class="prize-w">${r.winners.map((id) => `<button class="link" data-player="${esc(id)}">${esc(nameOf(id))}</button>`).join(', ')}</div></div></div>`).join('')}
+        ${m.note ? `<div class="muted" style="margin-top:4px">${esc(m.note)}</div>` : ''}
+      </div>`).join('') : '<div class="empty" style="padding:12px 0">아직 기록된 추첨 결과가 없습니다.</div>';
+  }
+
+  function prizeLine(id) {
+    const wins = [];
+    prizeMonths().forEach((m) => m.ranks.forEach((r) => { if (r.winners.includes(id)) wins.push(`${monthLabel(m.month)} ${r.rank}등${r.prize ? ' ' + r.prize : ''}`); }));
+    return wins.length ? `<p class="muted">추첨 당첨: ${wins.map(esc).join(' · ')}</p>` : '';
+  }
+
+  let prz = null; // 기록 창 상태
+
+  function openPrizes(month) {
+    const found = prizeMonths().find((m) => m.month === month);
+    prz = found
+      ? { month, exists: true, note: found.note, active: 0, q: '',
+        ranks: found.ranks.map((r) => ({ rank: r.rank, prize: r.prize, winners: r.winners.slice() })) }
+      : { month: month || today().slice(0, 7), exists: false, note: '', active: 0, q: '',
+        ranks: [{ rank: 1, prize: '', winners: [] }, { rank: 2, prize: '', winners: [] }] };
+    $('sheet').innerHTML = `
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0;font-size:18px">추첨 결과 기록</h2>
+        <button class="btn ghost" style="flex:0 0 auto;padding:8px 12px" data-close>닫기</button>
+      </div>
+      <label class="f" for="przMonth">월</label>
+      <input type="month" id="przMonth" value="${esc(prz.month)}">
+      <div id="przRanks"></div>
+      <label class="f" for="przQ">수상자 고르기 <span class="muted" style="font-weight:500">(위에서 등수를 고른 뒤 이름을 누르세요 · 그달 출석자가 먼저 나옵니다)</span></label>
+      <input type="text" id="przQ" placeholder="이름 검색" autocomplete="off">
+      <div class="chips" id="przPick" style="margin-top:8px;max-height:220px;overflow-y:auto"></div>
+      <label class="f" for="przNote">메모 (선택)</label>
+      <input type="text" id="przNote" maxlength="100" placeholder="예: 12월 정모 때 추첨" value="${esc(prz.note)}">
+      <button class="btn block accent" id="przSave">저장 (관리자)</button>
+      ${prz.exists ? '<button class="btn block ghost" id="przDel" style="margin-top:8px">이 달 기록 삭제 (관리자)</button>' : ''}`;
+    renderPrizeRanks();
+    renderPrizePick();
+    $('sheetBg').classList.add('show');
+    $('sheet').classList.add('show');
+  }
+
+  function renderPrizeRanks() {
+    if (!prz) return;
+    $('przRanks').innerHTML = prz.ranks.map((r, i) => `<div class="prz-rank ${i === prz.active ? 'on' : ''}" data-prank="${i}">
+        <div class="row" style="gap:6px">
+          <span class="prize-rank r${r.rank > 2 ? 3 : r.rank}" style="flex:0 0 auto">${r.rank}등</span>
+          <input type="text" data-pprize="${i}" maxlength="60" placeholder="상품명 (예: 스쿼시공 1박스)" value="${esc(r.prize)}">
+          ${prz.ranks.length > 1 ? `<button class="mini" data-prm="${i}" style="flex:0 0 auto" aria-label="${r.rank}등 빼기">빼기</button>` : ''}
+        </div>
+        <div class="prz-w">${r.winners.length ? r.winners.map((id) => `<button class="chip on" data-punpick="${i},${esc(id)}">${esc(nameOf(id))} ×</button>`).join('')
+          : `<span class="muted">${i === prz.active ? '아래에서 수상자를 눌러 주세요' : '이 칸을 누르고 수상자를 고르세요'}</span>`}
+          <span class="muted">${r.winners.length ? r.winners.length + '명' : ''}</span></div>
+      </div>`).join('') + (prz.ranks.length < 10 ? '<button class="mini" data-padd style="margin-top:8px">+ 등수 추가</button>' : '');
+  }
+
+  function renderPrizePick() {
+    if (!prz) return;
+    const cnt = {};
+    L.monthAttendance(data.attendance, prz.month).list.forEach((r) => { cnt[r.memberId] = r.n; });
+    const where = {};
+    prz.ranks.forEach((r) => r.winners.forEach((id) => { where[id] = r.rank; }));
+    const q = prz.q.replace(/\s+/g, '');
+    const list = activeMembers()
+      .filter((m) => !q || m.name.includes(q))
+      .sort((a, b) => (cnt[b.id] || 0) - (cnt[a.id] || 0) || a.name.localeCompare(b.name, 'ko'));
+    const active = prz.ranks[prz.active];
+    $('przPick').innerHTML = list.map((m) => {
+      const inRank = where[m.id];
+      return `<button class="chip ${inRank === (active && active.rank) ? 'on' : ''}" data-ppick="${esc(m.id)}">${esc(m.name)}
+        ${cnt[m.id] ? `<small>출석 ${cnt[m.id]}</small>` : ''}${inRank && inRank !== (active && active.rank) ? `<small>${inRank}등</small>` : ''}</button>`;
+    }).join('') || '<div class="muted">맞는 이름이 없습니다.</div>';
+  }
+
+  async function savePrizes() {
+    if (!prz) return;
+    prz.month = $('przMonth').value;
+    prz.note = $('przNote').value.trim();
+    if (!/^\d{4}-\d{2}$/.test(prz.month)) return toast('월을 선택해 주세요');
+    const ranks = prz.ranks.map((r) => ({ rank: r.rank, prize: r.prize.trim(), winners: r.winners }));
+    const empty = ranks.find((r) => !r.winners.length);
+    if (empty) return toast(`${empty.rank}등 수상자를 골라 주세요`);
+    const other = prizeMonths().find((m) => m.month === prz.month);
+    if (other && !prz.exists && !confirm(`${monthLabel(prz.month)} 기록이 이미 있습니다. 덮어쓸까요?`)) return;
+    if (!admPin) admPin = prompt('관리자 비밀번호를 입력해 주세요') || '';
+    if (!admPin) return;
+    try {
+      await post({ action: 'savePrizes', pin: admPin, month: prz.month, ranks, note: prz.note });
+      toast(`${monthLabel(prz.month)} 추첨 결과를 저장했습니다`);
+      closeSheet();
+      await refresh();
+    } catch (e) {
+      if (/비밀번호/.test(e.message)) admPin = '';
+      toast(e.message);
+    }
+  }
+
+  async function deletePrizes() {
+    if (!prz || !confirm(`${monthLabel(prz.month)} 추첨 기록을 삭제할까요?`)) return;
+    if (!admPin) admPin = prompt('관리자 비밀번호를 입력해 주세요') || '';
+    if (!admPin) return;
+    try {
+      await post({ action: 'deletePrizes', pin: admPin, month: prz.month });
+      toast('삭제했습니다');
+      closeSheet();
+      await refresh();
+    } catch (e) {
+      if (/비밀번호/.test(e.message)) admPin = '';
+      toast(e.message);
+    }
+  }
+
+  function bindPrizes() {
+    $('prizeAdd').addEventListener('click', () => openPrizes(''));
+    $('prizeList').addEventListener('click', (e) => {
+      const ed = e.target.closest('[data-pedit]');
+      if (ed) openPrizes(ed.dataset.pedit);
+    });
+    $('sheet').addEventListener('click', (e) => {
+      if (!prz) return;
+      const pick = e.target.closest('[data-ppick]');
+      if (pick) {
+        const id = pick.dataset.ppick;
+        const r = prz.ranks[prz.active];
+        const had = r.winners.includes(id);
+        prz.ranks.forEach((x) => { x.winners = x.winners.filter((w) => w !== id); });
+        if (!had) r.winners.push(id);
+        renderPrizeRanks(); renderPrizePick();
+        return;
+      }
+      const un = e.target.closest('[data-punpick]');
+      if (un) {
+        const [i, id] = un.dataset.punpick.split(',');
+        prz.ranks[Number(i)].winners = prz.ranks[Number(i)].winners.filter((w) => w !== id);
+        renderPrizeRanks(); renderPrizePick();
+        return;
+      }
+      const rm = e.target.closest('[data-prm]');
+      if (rm) {
+        prz.ranks.splice(Number(rm.dataset.prm), 1);
+        prz.ranks.forEach((r, k) => { r.rank = k + 1; });
+        prz.active = Math.min(prz.active, prz.ranks.length - 1);
+        renderPrizeRanks(); renderPrizePick();
+        return;
+      }
+      if (e.target.closest('[data-padd]')) {
+        prz.ranks.push({ rank: prz.ranks.length + 1, prize: '', winners: [] });
+        prz.active = prz.ranks.length - 1;
+        renderPrizeRanks(); renderPrizePick();
+        return;
+      }
+      const rk = e.target.closest('[data-prank]');
+      if (rk && !e.target.closest('input')) {
+        prz.active = Number(rk.dataset.prank);
+        renderPrizeRanks(); renderPrizePick();
+        return;
+      }
+      if (e.target.closest('#przSave')) return savePrizes();
+      if (e.target.closest('#przDel')) return deletePrizes();
+    });
+    $('sheet').addEventListener('input', (e) => {
+      if (!prz) return;
+      if (e.target.dataset.pprize !== undefined) prz.ranks[Number(e.target.dataset.pprize)].prize = e.target.value;
+      if (e.target.id === 'przQ') { prz.q = e.target.value; renderPrizePick(); }
+      if (e.target.id === 'przMonth') { prz.month = e.target.value; renderPrizePick(); }
+    });
+    $('sheet').addEventListener('focusin', (e) => {
+      const inp = e.target.closest('[data-pprize]');
+      if (inp && prz && prz.active !== Number(inp.dataset.pprize)) {
+        prz.active = Number(inp.dataset.pprize);
+        $('przRanks').querySelectorAll('.prz-rank').forEach((el, k) => el.classList.toggle('on', k === prz.active));
+        renderPrizePick();
+      }
+    });
   }
 
   // ---------------- 출석 ----------------
@@ -1555,6 +1773,7 @@
     bindTeamForm();
     bindCheckin();
     bindPhotos();
+    bindPrizes();
     window.addEventListener('hashchange', () => showTab(tabFromHash()));
     $('newName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMember(); });
     $('saveMatchBtn').addEventListener('click', saveMatch);
