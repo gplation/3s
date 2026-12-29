@@ -12,7 +12,7 @@
 
   // ---------------- 저장소 ----------------
 
-  const DEMO_KEY = 'squash3s_demo_v2';
+  const DEMO_KEY = 'squash3s_demo_v3';
   const SEED = window.SquashRecords ? window.SquashRecords.build() : { members: [], matches: [] };
 
   function demoRead() {
