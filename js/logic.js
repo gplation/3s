@@ -212,8 +212,41 @@
     return t;
   }
 
+  // 모임 규칙: 수·금 18~21시 공식 운동, 매월 둘째 금요일은 정모
+  const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function sessionInfo(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+    if (!m) return { kind: '운동', official: false, label: '' };
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    const wd = d.getUTCDay();
+    const day = d.getUTCDate();
+    const head = `${+m[2]}월 ${day}일 (${WEEKDAY[wd]})`;
+    if (wd === 5 && day >= 8 && day <= 14) {
+      return { kind: '정모', official: true, label: `${head} · 둘째 금요일 정모` };
+    }
+    if (wd === 3 || wd === 5) {
+      return { kind: '운동', official: true, label: `${head} · 공식 운동 18:00~21:00` };
+    }
+    return { kind: '운동', official: false, label: `${head} · 공식 운동일(수·금)이 아닙니다` };
+  }
+
+  // 한 달 출석 집계: 회원별 출석 수(정모 포함)와 모임 수
+  function monthAttendance(rows, month) {
+    const inMonth = rows.filter((a) => String(a.date).slice(0, 7) === month);
+    const dates = new Set(inMonth.map((a) => a.date));
+    const per = {};
+    inMonth.forEach((a) => {
+      const p = (per[a.memberId] = per[a.memberId] || { memberId: a.memberId, n: 0, meet: 0 });
+      p.n += 1;
+      if (a.kind === '정모') p.meet += 1;
+    });
+    const list = Object.values(per).sort((x, y) => y.n - x.n || y.meet - x.meet);
+    return { sessions: dates.size, list };
+  }
+
   const api = {
-    BASE_RATING, gradeOf, resolveName, teamTotals, computeStats, ranking, handicapFor,
+    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, computeStats, ranking, handicapFor,
     drawTeams, teamFixtures, suggestPairs, mulberry32, avg,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

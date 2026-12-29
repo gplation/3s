@@ -137,6 +137,11 @@
   .total:empty { display: none; }
   .grade-row { margin-top: 12px; gap: 10px; }
   .grade-row .seg { flex: 0 0 180px; }
+  .chip small { color: var(--muted); font-size: 11px; font-weight: 600; }
+  #ciHint { margin: 8px 0 0; color: var(--win); font-weight: 600; }
+  #ciHint.warn { color: #a14400; }
+  #ciBtn { font-size: 17px; padding: 16px; }
+  .ci-top { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; align-items: end; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -148,6 +153,7 @@
   </div>
   <nav id="tabs">
     <button data-tab="rank" class="on">랭킹</button>
+    <button data-tab="attend">출석</button>
     <button data-tab="input">결과 입력</button>
     <button data-tab="today">오늘 편성</button>
     <button data-tab="log">경기 기록</button>
@@ -184,6 +190,35 @@
       </div>
       <p class="muted" style="margin:8px 0 0">시작 레이팅은 A 1600, B와 등급 없음 1400입니다.</p>
       <button class="btn block ghost" id="addMemberBtn">회원 추가</button>
+    </div>
+  </section>
+
+  <!-- 출석 -->
+  <section data-panel="attend" class="hidden">
+    <div class="banner hidden" id="ciDeploy">출석 기록을 저장하려면 Apps Script 를 새 버전으로 다시 배포해야 합니다. (배포 → 배포 관리 → 수정 → 새 버전)</div>
+    <div class="card">
+      <h2>출석 체크 <small>수·금 18:00~21:00 · 둘째 금요일 정모</small></h2>
+      <div class="ci-top">
+        <div><label class="f" for="ciDate">날짜</label><input type="date" id="ciDate"></div>
+        <div><label class="f">모임</label>
+          <div class="seg" id="ciKindSeg"><button data-kind="운동">운동</button><button data-kind="정모">정모</button></div></div>
+      </div>
+      <p id="ciHint"></p>
+      <label class="f" for="ciMe">내 이름 <span class="muted" style="font-weight:500">(이 기기에 기억됩니다)</span></label>
+      <select id="ciMe"></select>
+      <button class="btn block accent" id="ciBtn">출석하기</button>
+    </div>
+    <div class="card">
+      <h2>출석 명단 <small id="ciCount"></small></h2>
+      <div class="chips" id="ciList"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn ghost" id="ciToDraw">이 명단으로 조 편성</button>
+        <button class="btn ghost" id="ciLink">출석 링크 복사</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2><span id="ciMonthTitle">이번 달 출석 현황</span> <small id="ciMonthInfo"></small></h2>
+      <div id="ciMonth"></div>
     </div>
   </section>
 

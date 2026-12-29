@@ -10,10 +10,14 @@
  * 관리자 PIN(오래된 기록 삭제용): 프로젝트 설정 > 스크립트 속성 에 ADMIN_PIN 을 추가한다.
  * 탈퇴 회원: members 시트의 active 칸을 FALSE 로 바꾸면 목록에서 숨겨진다(지난 기록은 레이팅 계산에 그대로 쓰인다).
  * 기본 기록: 시트가 비어 있을 때 웹페이지의 '기본 기록 올리기' 버튼으로 회원·경기 기록을 한 번에 넣을 수 있다.
+ * 출석: attendance 시트는 처음 출석할 때 자동으로 만들어진다.
  */
 
 const MEMBERS = 'members';
 const MATCHES = 'matches';
+const ATTEND = 'attendance';
+const ATTEND_HEADERS = ['id', 'date', 'memberId', 'kind', 'createdAt'];
+const KINDS = ['운동', '정모'];
 const MEMBER_HEADERS = ['id', 'name', 'level', 'active', 'createdAt'];
 const MATCH_HEADERS = ['id', 'date', 'p1', 'p2', 's1', 's2', 'handicap', 'sets', 'note', 'createdAt'];
 const GRADES = ['A', 'B', ''];
@@ -21,7 +25,7 @@ const SELF_DELETE_MINUTES = 10;
 
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS]].forEach(([name, headers]) => {
+  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS]].forEach(([name, headers]) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
     ensureHeaders(sh, headers);
@@ -46,7 +50,10 @@ function ensureHeaders(sh, headers) {
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'all';
   if (action === 'all') {
-    return json({ ok: true, members: readRows(MEMBERS), matches: readRows(MATCHES) });
+    return json({
+      ok: true, members: readRows(MEMBERS), matches: readRows(MATCHES),
+      attendance: readRows(ATTEND, true),
+    });
   }
   return json({ ok: false, error: '알 수 없는 요청입니다.' });
 }
@@ -62,6 +69,8 @@ function doPost(e) {
       case 'addMatches': return json(addMatches(body));
       case 'setLevel': return json(setLevel(body));
       case 'importSeed': return json(importSeed(body));
+      case 'checkIn': return json(checkIn(body));
+      case 'cancelCheckIn': return json(cancelCheckIn(body));
       case 'deleteMatch': return json(deleteMatch(body));
       default: return json({ ok: false, error: '알 수 없는 요청입니다.' });
     }
@@ -186,10 +195,56 @@ function deleteMatch(body) {
   throw new Error('기록을 찾을 수 없습니다.');
 }
 
+// ---------- 출석 ----------
+
+function checkIn(body) {
+  const date = String(body.date || '');
+  const memberId = String(body.memberId || '');
+  const kind = String(body.kind || '운동');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('날짜를 확인해 주세요.');
+  if (KINDS.indexOf(kind) < 0) throw new Error('모임 종류는 운동 또는 정모입니다.');
+  if (!readRows(MEMBERS).some((m) => m.id === memberId)) throw new Error('회원을 찾을 수 없습니다.');
+  sheetOf(ATTEND, ATTEND_HEADERS);
+  const dup = readRows(ATTEND).some((a) => a.date === date && a.memberId === memberId);
+  if (dup) return { ok: true, already: true };
+  const row = { id: newId(), date, memberId, kind, createdAt: new Date().toISOString() };
+  appendRows(ATTEND, ATTEND_HEADERS, [row]);
+  return { ok: true, attendance: row };
+}
+
+function cancelCheckIn(body) {
+  const sh = sheetOf(ATTEND, ATTEND_HEADERS);
+  const headers = ensureHeaders(sh, ATTEND_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const dateCol = headers.indexOf('date');
+  const memCol = headers.indexOf('memberId');
+  let removed = 0;
+  for (let r = values.length - 1; r >= 1; r--) {
+    if (String(values[r][dateCol]) === String(body.date) && String(values[r][memCol]) === String(body.memberId)) {
+      sh.deleteRow(r + 1);
+      removed += 1;
+    }
+  }
+  return { ok: true, removed };
+}
+
 // ---------- helpers ----------
 
-function readRows(name) {
+function sheetOf(name, headers) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    ensureHeaders(sh, headers);
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, sh.getMaxRows(), headers.length).setNumberFormat('@');
+  }
+  return sh;
+}
+
+function readRows(name, optional) {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sh && optional) return [];
   if (!sh) throw new Error(name + ' 시트가 없습니다. setup 을 먼저 실행해 주세요.');
   const values = sh.getDataRange().getValues();
   if (values.length < 2) return [];

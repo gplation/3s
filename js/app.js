@@ -7,7 +7,8 @@
   const DEMO = !API;
   const $ = (id) => document.getElementById(id);
 
-  let data = { members: [], matches: [] };
+  let data = { members: [], matches: [], attendance: [] };
+  let attendReady = true; // 예전 Apps Script 는 출석 기록을 주지 않는다
   let view = { stats: {}, matches: [], ranking: [] };
 
   // ---------------- 저장소 ----------------
@@ -18,9 +19,14 @@
   function demoRead() {
     try {
       const raw = localStorage.getItem(DEMO_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const d = JSON.parse(raw);
+        d.attendance = d.attendance || [];
+        return d;
+      }
     } catch (e) { /* ignore */ }
     const d = JSON.parse(JSON.stringify(SEED));
+    d.attendance = [];
     demoWrite(d);
     return d;
   }
@@ -34,7 +40,8 @@
     const res = await fetch(API + '?action=all', { cache: 'no-store' });
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || '불러오기 실패');
-    return { members: json.members || [], matches: json.matches || [] };
+    attendReady = Array.isArray(json.attendance);
+    return { members: json.members || [], matches: json.matches || [], attendance: json.attendance || [] };
   }
 
   async function post(payload) {
@@ -60,6 +67,12 @@
       d.matches.push(toRow(p));
     } else if (p.action === 'addMatches') {
       p.matches.forEach((m, i) => d.matches.push(toRow(m, i)));
+    } else if (p.action === 'checkIn') {
+      if (!d.attendance.some((a) => a.date === p.date && a.memberId === p.memberId)) {
+        d.attendance.push({ id: newId(), date: p.date, memberId: p.memberId, kind: p.kind, createdAt: new Date(now).toISOString() });
+      }
+    } else if (p.action === 'cancelCheckIn') {
+      d.attendance = d.attendance.filter((a) => !(a.date === p.date && a.memberId === p.memberId));
     } else if (p.action === 'setLevel') {
       const m = d.members.find((x) => x.id === p.id);
       if (m) m.level = p.level;
@@ -126,13 +139,26 @@
     renderInputSelects();
     renderLog();
     renderAttendance();
+    renderCheckin();
   }
 
   // ---------------- 탭 ----------------
 
+  // 주소 끝(#출석 등)으로 탭을 바로 열 수 있게 한다.
+  const TAB_HASH = { rank: '랭킹', attend: '출석', input: '입력', today: '편성', log: '기록' };
+
+  function tabFromHash() {
+    let h = '';
+    try { h = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* ignore */ }
+    if (TAB_HASH[h]) return h;
+    return Object.keys(TAB_HASH).find((k) => TAB_HASH[k] === h) || 'rank';
+  }
+
   let currentTab = 'rank';
   function showTab(tab) {
     currentTab = tab;
+    const hash = '#' + TAB_HASH[tab];
+    if (decodeURIComponent(location.hash) !== hash) history.replaceState(null, '', hash);
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== tab));
     window.scrollTo(0, 0);
@@ -236,6 +262,7 @@
       <div class="row grade-row"><span class="muted" style="flex:0 0 auto">등급</span>
         <div class="seg">${['A', 'B', ''].map((g) => `<button data-grade="${g}" data-gid="${esc(s.id)}" class="${s.level === g ? 'on' : ''}">${g || '없음'}</button>`).join('')}</div></div>
       ${chartSvg(s.history)}
+      ${attendLine(s.id)}
       ${s.upsets ? `<p class="muted">상위 레이팅 상대를 이긴 언더독 승리 ${s.upsets}회</p>` : ''}
       <h3 style="font-size:15px;margin:16px 0 4px">상대 전적</h3>
       ${h2h.length ? `<table><tbody>${h2h.map((r) => `<tr>
@@ -561,6 +588,138 @@
     }
   }
 
+  // ---------------- 출석 ----------------
+
+  const ME_KEY = 'squash3s_me_v1';
+  let ciKindPick = {}; // 날짜별로 고른 모임 종류(운동/정모)
+
+  function attendOn(date) {
+    return data.attendance.filter((a) => a.date === date)
+      .sort((a, b) => String(a.createdAt) < String(b.createdAt) ? -1 : 1);
+  }
+
+  // 그 날짜의 모임 종류: 직접 고른 값 → 이미 출석한 기록 → 요일 규칙
+  function kindOf(date) {
+    if (ciKindPick[date]) return ciKindPick[date];
+    const first = attendOn(date)[0];
+    return first ? first.kind : L.sessionInfo(date).kind;
+  }
+
+  function hhmm(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function attendLine(id) {
+    const mine = data.attendance.filter((a) => a.memberId === id);
+    if (!mine.length) return '';
+    const month = today().slice(0, 7);
+    const m = mine.filter((a) => String(a.date).slice(0, 7) === month).length;
+    const meet = mine.filter((a) => a.kind === '정모').length;
+    return `<p class="muted">출석: 이번 달 ${m}회 · 누적 ${mine.length}회 (정모 ${meet}회)</p>`;
+  }
+
+  function renderCheckin() {
+    const date = $('ciDate').value || today();
+    const info = L.sessionInfo(date);
+    const kind = kindOf(date);
+    $('ciDeploy').classList.toggle('hidden', attendReady);
+    $('ciHint').textContent = info.label;
+    $('ciHint').classList.toggle('warn', !info.official);
+    document.querySelectorAll('#ciKindSeg button').forEach((b) => b.classList.toggle('on', b.dataset.kind === kind));
+
+    const members = activeMembers().slice().sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const me = localStorage.getItem(ME_KEY) || '';
+    $('ciMe').innerHTML = '<option value="">이름을 고르세요</option>' +
+      members.map((m) => `<option value="${esc(m.id)}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+
+    const list = attendOn(date);
+    const mine = list.find((a) => a.memberId === $('ciMe').value);
+    const btn = $('ciBtn');
+    btn.classList.toggle('accent', !mine);
+    btn.classList.toggle('ghost', !!mine);
+    btn.textContent = mine ? `출석 완료 ${hhmm(mine.createdAt)} · 누르면 취소` : `${kind === '정모' ? '정모' : '운동'} 출석하기`;
+
+    $('ciCount').textContent = `${list.length}명`;
+    $('ciList').innerHTML = list.length
+      ? list.map((a) => {
+        const st = view.stats[a.memberId];
+        return `<span class="chip">${esc(nameOf(a.memberId))} ${st ? lv(st.level) : ''}<small>${hhmm(a.createdAt)}</small></span>`;
+      }).join('')
+      : '<div class="muted">아직 출석한 사람이 없습니다.</div>';
+    $('ciToDraw').disabled = list.length < 2;
+
+    const month = date.slice(0, 7);
+    const ms = L.monthAttendance(data.attendance, month);
+    $('ciMonthTitle').textContent = `${Number(month.slice(5))}월 출석 현황`;
+    $('ciMonthInfo').textContent = ms.sessions ? `모임 ${ms.sessions}회` : '';
+    $('ciMonth').innerHTML = ms.list.length
+      ? `<table><tbody>${ms.list.map((r, i) => {
+        const st = view.stats[r.memberId];
+        return `<tr><td class="rank">${i + 1}</td><td><span class="name">${esc(nameOf(r.memberId))}</span> ${st ? lv(st.level) : ''}</td>
+          <td class="num">${r.n}회${r.meet ? ` <span class="muted">(정모 ${r.meet})</span>` : ''}</td></tr>`;
+      }).join('')}</tbody></table>`
+      : '<div class="empty">이 달의 출석 기록이 없습니다.</div>';
+  }
+
+  async function toggleCheckin() {
+    const memberId = $('ciMe').value;
+    const date = $('ciDate').value;
+    if (!memberId) return toast('내 이름을 먼저 골라 주세요');
+    if (!date) return toast('날짜를 선택해 주세요');
+    const mine = attendOn(date).find((a) => a.memberId === memberId);
+    if (mine && !confirm(`${nameOf(memberId)} 님의 ${date} 출석을 취소할까요?`)) return;
+    const btn = $('ciBtn');
+    btn.disabled = true;
+    try {
+      if (mine) {
+        await post({ action: 'cancelCheckIn', date, memberId });
+        toast('출석을 취소했습니다');
+      } else {
+        await post({ action: 'checkIn', date, memberId, kind: kindOf(date) });
+        toast(`${nameOf(memberId)} 님 출석 완료`);
+      }
+      await refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function bindCheckin() {
+    $('ciDate').value = today();
+    $('ciDate').addEventListener('change', renderCheckin);
+    $('ciMe').addEventListener('change', () => {
+      try { localStorage.setItem(ME_KEY, $('ciMe').value); } catch (e) { /* ignore */ }
+      renderCheckin();
+    });
+    $('ciKindSeg').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-kind]');
+      if (!b) return;
+      ciKindPick[$('ciDate').value] = b.dataset.kind;
+      renderCheckin();
+    });
+    $('ciBtn').addEventListener('click', toggleCheckin);
+    $('ciToDraw').addEventListener('click', () => {
+      today_.ids = attendOn($('ciDate').value).map((a) => a.memberId).filter((id) => view.stats[id]);
+      saveToday();
+      renderAttendance();
+      $('drawResult').innerHTML = '';
+      showTab('today');
+    });
+    $('ciLink').addEventListener('click', async () => {
+      const url = location.origin + location.pathname + '#' + encodeURIComponent('출석');
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('출석 링크를 복사했습니다');
+      } catch (e) {
+        prompt('아래 링크를 복사해 밴드에 올려 주세요', url);
+      }
+    });
+  }
+
   // ---------------- 오늘 편성 ----------------
 
   const TODAY_KEY = 'squash3s_today_v1';
@@ -664,6 +823,8 @@
     $('addMemberBtn').addEventListener('click', addMember);
     $('seedBtn').addEventListener('click', importSeed);
     bindTeamForm();
+    bindCheckin();
+    window.addEventListener('hashchange', () => showTab(tabFromHash()));
     $('newName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMember(); });
     $('saveMatchBtn').addEventListener('click', saveMatch);
     $('p1').addEventListener('change', updateHcHint);
@@ -717,6 +878,6 @@
   }
 
   bind();
-  showTab('rank');
+  showTab(tabFromHash());
   refresh();
 })();
