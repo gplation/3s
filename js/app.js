@@ -1133,6 +1133,203 @@
     }
   }
 
+  // ---------------- 접속 확인 퀴즈 ----------------
+  // 처음 접속한 기기는 퀴즈 1문제를 맞혀야 들어온다. 결과는 쿠키(와 localStorage)에 남는다.
+  // 정답 확인과 차단 목록은 Apps Script 가 가지고 있다.
+
+  const GATE_OK = '3s_ok';
+  const GATE_BLOCK = '3s_blocked';
+  const DEV_KEY = '3s_dev';
+  const CONTACT = CFG.CONTACT || '회장';
+
+  function getCookie(k) {
+    const m = document.cookie.split('; ').find((c) => c.startsWith(k + '='));
+    return m ? decodeURIComponent(m.slice(k.length + 1)) : '';
+  }
+
+  function remember(k, v) {
+    const age = v ? 60 * 60 * 24 * 400 : 0;
+    document.cookie = `${k}=${encodeURIComponent(v)}; max-age=${age}; path=/; SameSite=Lax`;
+    try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* ignore */ }
+  }
+
+  function recall(k) {
+    let v = getCookie(k);
+    try { v = v || localStorage.getItem(k) || ''; } catch (e) { /* ignore */ }
+    return v;
+  }
+
+  function deviceId() {
+    let id = recall(DEV_KEY);
+    if (!/^[A-Z0-9]{6}$/.test(id)) {
+      const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const r = new Uint8Array(6);
+      crypto.getRandomValues(r);
+      id = Array.from(r, (x) => abc[x % abc.length]).join('');
+    }
+    remember(DEV_KEY, id); // 쿠키와 localStorage 양쪽에 다시 남긴다
+    return id;
+  }
+
+  async function apiGet(params) {
+    const q = Object.keys(params).map((k) => `${k}=${encodeURIComponent(params[k])}`).join('&');
+    const res = await fetch(`${API}?${q}`, { cache: 'no-store' });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || '요청 실패');
+    return json;
+  }
+
+  let gateDone = null;
+
+  function gate() {
+    return new Promise((resolve) => {
+      gateDone = () => {
+        remember(GATE_OK, '1');
+        remember(GATE_BLOCK, '');
+        $('gate').classList.add('hidden');
+        resolve();
+      };
+      if (DEMO || recall(GATE_OK) === '1') return gateDone();
+      $('gate').classList.remove('hidden');
+      if (recall(GATE_BLOCK) === '1') checkBlocked(); else showQuiz();
+    });
+  }
+
+  function gateHead(sub) {
+    return `<div class="gate-logo">${esc(CFG.CLUB_NAME || '3S 스쿼시')} <span>기록실</span></div>
+      <p class="gate-sub">${sub}</p>`;
+  }
+
+  function gateMsg(text, retry) {
+    $('gateBox').innerHTML = gateHead('') + `<p class="gate-q" style="font-size:16px">${esc(text)}</p>
+      ${retry ? `<button class="btn block" data-gate="${retry}">다시 시도</button>` : ''}`;
+  }
+
+  async function showQuiz() {
+    gateMsg('문제를 불러오는 중…');
+    let q;
+    try {
+      q = await apiGet({ action: 'quiz' });
+    } catch (e) {
+      return gateMsg('문제를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.', 'quiz');
+    }
+    $('gateBox').innerHTML = gateHead('회원 확인 퀴즈 · 처음 한 번만 풀면 됩니다') + `
+      <p class="gate-q">${esc(q.question)}</p>
+      <div class="gate-choices">${q.choices.map((c) => `<button class="gate-choice" data-qid="${esc(q.qid)}" data-choice="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <p class="gate-warn">틀리면 이 기기에서는 접속할 수 없고, ${esc(CONTACT)}에게 연락해야 풀 수 있어요.</p>`;
+  }
+
+  async function answer(qid, choice) {
+    document.querySelectorAll('.gate-choice').forEach((b) => { b.disabled = true; });
+    try {
+      const r = await post({ action: 'answerQuiz', deviceId: deviceId(), qid, choice, userAgent: navigator.userAgent });
+      if (r.status === 'allowed') return gateDone();
+      remember(GATE_BLOCK, '1');
+      showBlocked();
+    } catch (e) {
+      gateMsg('확인하지 못했습니다: ' + e.message, 'quiz');
+    }
+  }
+
+  function showBlocked() {
+    $('gateBox').innerHTML = gateHead('') + `
+      <svg class="gate-lock" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+      <p class="gate-q">접속이 제한되었습니다</p>
+      <p class="gate-text">퀴즈 답이 맞지 않아 이 기기에서는 들어올 수 없습니다.<br><b>${esc(CONTACT)}</b>에게 연락해 주세요.</p>
+      <div class="gate-code"><span>기기 번호</span><b>${esc(deviceId())}</b></div>
+      <p class="gate-text muted">연락할 때 위 기기 번호를 알려 주시면 풀어 드립니다.</p>
+      <button class="btn block" data-gate="check">풀렸는지 다시 확인</button>
+      <button class="btn block ghost" data-gate="pin">관리자 비밀번호로 풀기</button>`;
+  }
+
+  async function checkBlocked() {
+    gateMsg('확인 중…');
+    try {
+      const r = await apiGet({ action: 'device', id: deviceId() });
+      if (r.status === 'allowed') return gateDone();
+      if (r.status === 'none') { remember(GATE_BLOCK, ''); return showQuiz(); }
+      showBlocked();
+    } catch (e) {
+      gateMsg('확인하지 못했습니다. 잠시 후 다시 시도해 주세요.', 'check');
+    }
+  }
+
+  async function unblockHere() {
+    const pin = prompt('관리자 비밀번호를 입력해 주세요');
+    if (!pin) return;
+    try {
+      await post({ action: 'unblockDevice', deviceId: deviceId(), pin });
+      gateDone();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function bindGate() {
+    $('gate').addEventListener('click', (e) => {
+      const c = e.target.closest('[data-choice]');
+      if (c) return answer(c.dataset.qid, c.dataset.choice);
+      const g = e.target.closest('[data-gate]');
+      if (!g) return;
+      if (g.dataset.gate === 'quiz') return showQuiz();
+      if (g.dataset.gate === 'check') return checkBlocked();
+      if (g.dataset.gate === 'pin') return unblockHere();
+    });
+  }
+
+  // 관리자: 차단된 기기 풀기 (랭킹 탭 아래)
+  let admPin = '';
+
+  async function loadDevices() {
+    if (DEMO) return toast('데모 모드에서는 쓰지 않습니다');
+    if (!admPin) admPin = prompt('관리자 비밀번호를 입력해 주세요') || '';
+    if (!admPin) return;
+    try {
+      const r = await post({ action: 'listDevices', pin: admPin });
+      renderDevices(r.devices || []);
+    } catch (e) {
+      admPin = '';
+      toast(e.message);
+    }
+  }
+
+  function renderDevices(list) {
+    const blocked = list.filter((d) => d.status === 'blocked');
+    const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : `${d.getMonth() + 1}/${d.getDate()} ${hhmm(iso)}`; };
+    const ua = (u) => (/iPhone|iPad/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : '기타');
+    $('admList').innerHTML = `<p class="muted" style="margin:10px 0 4px">차단 ${blocked.length}대 · 최근 확인 기기 ${list.length}대</p>` +
+      (blocked.length ? blocked.map((d) => `<div class="dev">
+          <div><b class="mono">${esc(d.id)}</b> <span class="muted">${esc(ua(d.userAgent))} · ${esc(when(d.updatedAt))}</span>
+            <div class="muted">${esc(d.question)} → '${esc(d.choice)}'</div></div>
+          <button class="mini" data-unblock="${esc(d.id)}">풀기</button></div>`).join('')
+        : '<div class="empty" style="padding:12px 0">차단된 기기가 없습니다.</div>');
+  }
+
+  async function unblock(id) {
+    id = String(id || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(id)) return toast('기기 번호 6자리를 확인해 주세요');
+    if (!admPin) admPin = prompt('관리자 비밀번호를 입력해 주세요') || '';
+    if (!admPin) return;
+    try {
+      await post({ action: 'unblockDevice', deviceId: id, pin: admPin });
+      toast(`기기 ${id} 차단을 풀었습니다`);
+      $('admCode').value = '';
+      await loadDevices();
+    } catch (e) {
+      admPin = '';
+      toast(e.message);
+    }
+  }
+
+  function bindAdmin() {
+    $('admBtn').addEventListener('click', loadDevices);
+    $('admUnblock').addEventListener('click', () => unblock($('admCode').value));
+    $('admList').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-unblock]');
+      if (b) unblock(b.dataset.unblock);
+    });
+  }
+
   // ---------------- 이벤트 ----------------
 
   function bind() {
@@ -1209,6 +1406,8 @@
   }
 
   bind();
+  bindGate();
+  bindAdmin();
   showTab(tabFromHash());
-  refresh();
+  gate().then(() => refresh());
 })();

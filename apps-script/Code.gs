@@ -16,6 +16,8 @@
  * 기록 사진: 드라이브의 '3S 기록실 사진' 폴더에 저장하고 photos 시트에 기록한다.
  *   이 기능은 드라이브 권한이 필요하므로, 새 코드를 붙여넣은 뒤 setup 을 한 번 실행해 권한을 승인한다.
  *   사진은 '링크가 있는 모든 사용자' 보기로 공유된다(웹페이지에 보여 주기 위해).
+ * 접속 퀴즈: 처음 접속한 기기는 4지선다 퀴즈 1문제를 맞혀야 들어온다. 틀리면 devices 시트에 차단으로 기록되고,
+ *   관리자 비밀번호(ADMIN_PIN)로 풀 수 있다. 문제는 아래 QUIZ 에서 고친다.
  */
 
 const MEMBERS = 'members';
@@ -28,6 +30,24 @@ const PHOTO_HEADERS = ['id', 'date', 'fileId', 'memo', 'uploaderId', 'width', 'h
 const PHOTO_MAX_PER_DATE = 10;
 const PHOTO_MAX_CHARS = 4000000; // base64 기준 약 3MB
 const PHOTO_FOLDER_NAME = '3S 기록실 사진';
+const DEVICES = 'devices';
+const DEVICE_HEADERS = ['id', 'status', 'question', 'choice', 'userAgent', 'createdAt', 'updatedAt'];
+
+// 접속 퀴즈: answer 1개 + wrong 중에서 무작위 3개를 섞어 4지선다로 낸다.
+const QUIZ = [
+  { id: 'president', q: '2026년 3S 회장의 이름은?', answer: '김용준',
+    wrong: ['배용준', '정호섭', '김미향', '유재석', '손흥민', '이문희', '강호동', '박동식'] },
+  { id: 'secretary', q: '2026년 3S 총무의 이름은?', answer: '최성원',
+    wrong: ['최민식', '김정헌', '표종선', '박지성', '김성훈', '이상묵', '신동엽'] },
+  { id: 'company', q: '3S는 어느 회사의 동호회인가요?', answer: '삼성전자',
+    wrong: ['LG전자', 'SK하이닉스', '수원매탄전자', '현대자동차', '삼성물산'] },
+  { id: 'site', q: '3S는 삼성전자 어느 사업장의 동호회인가요?', answer: '수원사업장',
+    wrong: ['기흥사업장', '화성사업장', '평택사업장', '구미사업장', '천안사업장'] },
+  { id: 'sport', q: '3S는 어떤 운동 동호회인가요?', answer: '스쿼시',
+    wrong: ['테니스', '배드민턴', '탁구', '볼링', '클라이밍'] },
+  { id: 'courts', q: '3S가 쓰는 스쿼시 코트는 몇 개인가요?', answer: '2개',
+    wrong: ['1개', '3개', '4개', '10개'] },
+];
 const MEMBER_HEADERS = ['id', 'name', 'level', 'active', 'createdAt'];
 const MATCH_HEADERS = ['id', 'date', 'p1', 'p2', 's1', 's2', 'handicap', 'sets', 'note', 'createdAt'];
 const GRADES = ['A', 'B', ''];
@@ -61,6 +81,8 @@ function ensureHeaders(sh, headers) {
 
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'all';
+  if (action === 'quiz') return json(quizQuestion());
+  if (action === 'device') return json({ ok: true, status: deviceStatus(String(e.parameter.id || '')) });
   if (action === 'all') {
     return json({
       ok: true, members: readRows(MEMBERS), matches: readRows(MATCHES),
@@ -84,6 +106,9 @@ function doPost(e) {
       case 'importSeed': return json(importSeed(body));
       case 'checkIn': return json(checkIn(body));
       case 'cancelCheckIn': return json(cancelCheckIn(body));
+      case 'answerQuiz': return json(answerQuiz(body));
+      case 'unblockDevice': return json(unblockDevice(body));
+      case 'listDevices': return json(listDevices(body));
       case 'uploadPhoto': return json(uploadPhoto(body));
       case 'deletePhoto': return json(deletePhoto(body));
       case 'deleteMatch': return json(deleteMatch(body));
@@ -280,6 +305,82 @@ function cancelCheckIn(body) {
     }
   }
   return { ok: true, removed };
+}
+
+// ---------- 접속 퀴즈 ----------
+
+function shuffled(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+
+// 정답은 돌려주지 않는다.
+function quizQuestion() {
+  const q = QUIZ[Math.floor(Math.random() * QUIZ.length)];
+  const choices = shuffled([q.answer].concat(shuffled(q.wrong).slice(0, 3)));
+  return { ok: true, qid: q.id, question: q.q, choices };
+}
+
+function validDeviceId(id) {
+  if (!/^[A-Z0-9]{6}$/.test(id)) throw new Error('기기 번호가 올바르지 않습니다.');
+  return id;
+}
+
+function deviceRow(id) {
+  return readRows(DEVICES, true).filter((d) => d.id === id).pop() || null;
+}
+
+function deviceStatus(id) {
+  if (!/^[A-Z0-9]{6}$/.test(id)) return 'none';
+  const d = deviceRow(id);
+  return d ? d.status : 'none';
+}
+
+function saveDevice(id, fields) {
+  const sh = sheetOf(DEVICES, DEVICE_HEADERS);
+  const headers = ensureHeaders(sh, DEVICE_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const now = new Date().toISOString();
+  for (let r = values.length - 1; r >= 1; r--) {
+    if (String(values[r][headers.indexOf('id')]) !== id) continue;
+    Object.keys(fields).concat(['updatedAt']).forEach((k) => {
+      const col = headers.indexOf(k);
+      if (col >= 0) sh.getRange(r + 1, col + 1).setNumberFormat('@').setValue(k === 'updatedAt' ? now : String(fields[k]));
+    });
+    return;
+  }
+  const row = Object.assign({ id, createdAt: now, updatedAt: now }, fields);
+  appendRows(DEVICES, DEVICE_HEADERS, [row]);
+}
+
+function answerQuiz(body) {
+  const id = validDeviceId(String(body.deviceId || ''));
+  if (deviceStatus(id) === 'blocked') return { ok: true, status: 'blocked' };
+  const q = QUIZ.filter((x) => x.id === String(body.qid || ''))[0];
+  if (!q) throw new Error('문제를 다시 불러와 주세요.');
+  const choice = String(body.choice || '').slice(0, 40);
+  const status = choice === q.answer ? 'allowed' : 'blocked';
+  saveDevice(id, { status, question: q.q, choice, userAgent: String(body.userAgent || '').slice(0, 160) });
+  return { ok: true, status };
+}
+
+function unblockDevice(body) {
+  if (!body.pin || !pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  const id = validDeviceId(String(body.deviceId || '').trim().toUpperCase());
+  saveDevice(id, { status: 'allowed' });
+  return { ok: true, status: 'allowed' };
+}
+
+function listDevices(body) {
+  if (!body.pin || !pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  const rows = readRows(DEVICES, true)
+    .sort((a, b) => (String(a.updatedAt) < String(b.updatedAt) ? 1 : -1))
+    .slice(0, 100);
+  return { ok: true, devices: rows };
 }
 
 // ---------- 기록 사진 ----------

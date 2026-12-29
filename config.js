@@ -4,4 +4,6 @@
 window.SQUASH_CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbyVbHy7CjOPgE_CcGoZ-yD2AvzaebcFF5aa1pl1kFkwHY3b7uobIrwf47ZL2Ns5PXLqVg/exec',
   CLUB_NAME: '3S 스쿼시',
+  // 접속 퀴즈를 틀린 기기에 보여 줄 연락처(회장)
+  CONTACT: '회장 김용준',
 };
