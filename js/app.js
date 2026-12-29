@@ -7,8 +7,9 @@
   const DEMO = !API;
   const $ = (id) => document.getElementById(id);
 
-  let data = { members: [], matches: [], attendance: [] };
+  let data = { members: [], matches: [], attendance: [], photos: [] };
   let attendReady = true; // 예전 Apps Script 는 출석 기록을 주지 않는다
+  let photosReady = true; // 예전 Apps Script 는 사진 기록을 주지 않는다
   let view = { stats: {}, matches: [], ranking: [] };
 
   // ---------------- 저장소 ----------------
@@ -22,17 +23,19 @@
       if (raw) {
         const d = JSON.parse(raw);
         d.attendance = d.attendance || [];
+        d.photos = d.photos || [];
         return d;
       }
     } catch (e) { /* ignore */ }
     const d = JSON.parse(JSON.stringify(SEED));
     d.attendance = [];
+    d.photos = [];
     demoWrite(d);
     return d;
   }
 
   function demoWrite(d) {
-    try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); return true; } catch (e) { return false; }
   }
 
   async function loadAll() {
@@ -41,7 +44,11 @@
     const json = await res.json();
     if (!json.ok) throw new Error(json.error || '불러오기 실패');
     attendReady = Array.isArray(json.attendance);
-    return { members: json.members || [], matches: json.matches || [], attendance: json.attendance || [] };
+    photosReady = Array.isArray(json.photos);
+    return {
+      members: json.members || [], matches: json.matches || [],
+      attendance: json.attendance || [], photos: json.photos || [],
+    };
   }
 
   async function post(payload) {
@@ -74,6 +81,16 @@
       if (!d.attendance.some((a) => a.date === p.date && a.memberId === p.memberId)) {
         d.attendance.push({ id: newId(), date: p.date, memberId: p.memberId, kind: p.kind, createdAt: new Date(now).toISOString() });
       }
+    } else if (p.action === 'uploadPhoto') {
+      if (d.photos.filter((x) => x.date === p.date).length >= 10) throw new Error('한 날짜에는 사진을 10장까지 올릴 수 있습니다.');
+      d.photos.push({ id: newId(), date: p.date, fileId: '', src: 'data:' + p.mime + ';base64,' + p.data,
+        memo: p.memo || '', uploaderId: p.uploaderId || '', width: p.width, height: p.height,
+        createdAt: new Date(now).toISOString() });
+      if (!demoWrite(d)) throw new Error('데모 모드 저장 공간이 부족합니다. (실제 시트 연결 시에는 문제없음)');
+      return { ok: true };
+    } else if (p.action === 'deletePhoto') {
+      if (!p.pin) throw new Error('사진 삭제는 관리자 비밀번호가 필요합니다.');
+      d.photos = d.photos.filter((x) => x.id !== p.id);
     } else if (p.action === 'cancelCheckIn') {
       d.attendance = d.attendance.filter((a) => !(a.date === p.date && a.memberId === p.memberId));
     } else if (p.action === 'setLevel') {
@@ -143,6 +160,8 @@
     renderLog();
     renderAttendance();
     renderCheckin();
+    renderTeamPhoto();
+    if (viewer) renderViewer();
   }
 
   // ---------------- 탭 ----------------
@@ -290,6 +309,7 @@
   }
 
   function closeSheet() {
+    upl = null;
     $('sheetBg').classList.remove('show');
     $('sheet').classList.remove('show');
   }
@@ -559,18 +579,40 @@
     </div></div>`;
   }
 
+  const WD = ['일', '월', '화', '수', '목', '금', '토'];
+  function dateLabel(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || '');
+    if (!m) return esc(d);
+    return `${esc(d)} (${WD[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]})`;
+  }
+
+  function photoStrip(date) {
+    const ps = photosOn(date);
+    if (!ps.length) {
+      return `<div class="pstrip"><button class="pill-add" data-upload="${esc(date)}">+ 기록 사진 올리기</button></div>`;
+    }
+    return `<div class="pstrip">${ps.map((p, i) => `<button class="thumb" data-view="${esc(date)}" data-idx="${i}" aria-label="${esc(date)} 기록 사진 ${i + 1}">
+        <img loading="lazy" src="${esc(photoSrc(p, 320))}" alt="${esc(p.memo || date + ' 기록 사진')}"></button>`).join('')}
+      ${ps.length < PHOTO_MAX ? `<button class="thumb add" data-upload="${esc(date)}">+ 사진</button>` : ''}</div>`;
+  }
+
   function renderLog() {
     const list = view.matches.slice(0, 100);
     $('logCount').textContent = view.matches.length ? `총 ${view.matches.length}경기` : '';
-    if (!list.length) {
-      $('logList').innerHTML = '<div class="empty">아직 입력된 경기가 없습니다.</div>';
+    const byDate = {};
+    list.forEach((m) => { (byDate[m.date] = byDate[m.date] || []).push(m); });
+    const oldest = list.length ? list[list.length - 1].date : '';
+    const photoDates = [...new Set(data.photos.map((p) => p.date))].filter((d) => d >= oldest);
+    const dates = [...new Set(Object.keys(byDate).concat(photoDates))].sort().reverse();
+    const top = `<button class="btn block ghost" data-upload="" style="margin-top:0">+ 기록 사진 올리기</button>`;
+    if (!dates.length) {
+      $('logList').innerHTML = top + '<div class="empty">아직 입력된 경기가 없습니다.</div>';
       return;
     }
-    let lastDate = null;
-    $('logList').innerHTML = list.map((m) => {
-      const head = m.date !== lastDate ? `<div class="date-h">${esc(m.date)}</div>` : '';
-      lastDate = m.date;
-      return head + matchHtml(m);
+    $('logList').innerHTML = top + dates.map((d) => {
+      const n = photosOn(d).length;
+      return `<div class="date-h"><span>${dateLabel(d)}</span>${n ? `<span class="muted">기록 사진 ${n}장</span>` : ''}</div>
+        ${photoStrip(d)}${(byDate[d] || []).map(matchHtml).join('')}`;
     }).join('');
   }
 
@@ -589,6 +631,263 @@
     } catch (e) {
       toast(e.message);
     }
+  }
+
+  // ---------------- 기록 사진 ----------------
+
+  const PHOTO_MAX = 10;
+  const PHOTO_SIDE = 1600;
+
+  function photosOn(date) {
+    return data.photos.filter((p) => p.date === date)
+      .sort((a, b) => String(a.createdAt) < String(b.createdAt) ? -1 : 1);
+  }
+
+  // 드라이브 사진은 미리보기 주소로 불러온다(데모 모드는 저장한 그림 그대로).
+  function photoSrc(p, w) {
+    if (p.src) return p.src;
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(p.fileId)}&sz=w${w}`;
+  }
+
+  function photoDownload(p) {
+    if (p.src) return p.src;
+    return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(p.fileId)}`;
+  }
+
+  // 휴대폰에서 사진을 줄이고(긴 변 1600px) JPEG 로 다시 저장한다. 이때 위치 등 촬영 정보는 빠진다.
+  async function preparePhoto(file) {
+    const buf = await file.arrayBuffer();
+    const shot = L.exifDate(buf);
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const size = L.fitSize(img.naturalWidth, img.naturalHeight, PHOTO_SIDE);
+      const canvas = document.createElement('canvas');
+      canvas.width = size.w;
+      canvas.height = size.h;
+      canvas.getContext('2d').drawImage(img, 0, 0, size.w, size.h);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      return { shot, dataUrl, b64: dataUrl.split(',')[1], w: size.w, h: size.h };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  let upl = null; // 올리기 창 상태
+
+  function openUpload(date) {
+    upl = { date: date || '', fixed: !!date, items: [], busy: false, auto: false };
+    renderUpload();
+    $('sheetBg').classList.add('show');
+    $('sheet').classList.add('show');
+    $('uplFile').click();
+  }
+
+  function renderUpload() {
+    if (!upl) return;
+    const members = activeMembers().slice().sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const me = localStorage.getItem(ME_KEY) || '';
+    const left = PHOTO_MAX - (upl.date ? photosOn(upl.date).length : 0);
+    $('sheet').innerHTML = `
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0;font-size:18px">기록 사진 올리기</h2>
+        <button class="btn ghost" style="flex:0 0 auto;padding:8px 12px" data-close>닫기</button>
+      </div>
+      ${photosReady ? '' : '<div class="banner" style="margin:12px 0 0">사진을 올리려면 Apps Script 를 새 버전으로 다시 배포해야 합니다.</div>'}
+      <div class="upl-grid">${upl.items.map((it, i) => `<div class="upl-item">
+          <img src="${it.dataUrl}" alt="고른 사진 ${i + 1}">
+          <button class="upl-x" data-uplrm="${i}" aria-label="${i + 1}번째 사진 빼기">×</button></div>`).join('')}
+        <button class="thumb add upl-more" data-uplpick>${upl.items.length ? '+ 더 고르기' : '+ 사진 고르기'}</button>
+      </div>
+      <label class="f" for="uplDate">날짜 <span class="muted" style="font-weight:500">${upl.auto ? '촬영일에서 자동 입력' : ''}</span></label>
+      <input type="date" id="uplDate" value="${esc(upl.date)}">
+      <label class="f" for="uplMemo">설명 (선택)</label>
+      <input type="text" id="uplMemo" maxlength="60" placeholder="예: 3조 vs 4조" value="${esc(upl.memo || '')}">
+      <label class="f" for="uplWho">올린 사람 <span class="muted" style="font-weight:500">(출석에서 고른 이름)</span></label>
+      <select id="uplWho"><option value="">선택 안 함</option>${members.map((m) => `<option value="${esc(m.id)}" ${m.id === (upl.who ?? me) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+      <p class="muted" style="margin:10px 0 0">위치 정보는 지우고, 긴 변 ${PHOTO_SIDE}px로 줄여서 올립니다. 한 날짜에 ${PHOTO_MAX}장까지${upl.date ? ` (남은 자리 ${Math.max(0, left)}장)` : ''}.</p>
+      <button class="btn block accent" id="uplGo" ${upl.items.length && !upl.busy ? '' : 'disabled'}>${upl.busy || (upl.items.length ? `사진 ${upl.items.length}장 올리기` : '사진을 골라 주세요')}</button>`;
+  }
+
+  async function addUploadFiles(files) {
+    if (!upl || !files.length) return;
+    for (const f of files) {
+      if (!/^image\//.test(f.type) && !/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name)) continue;
+      try {
+        const it = await preparePhoto(f);
+        upl.items.push(it);
+        if (!upl.fixed && !upl.date && it.shot) { upl.date = it.shot; upl.auto = true; }
+      } catch (e) {
+        toast('이 사진은 열 수 없습니다: ' + f.name);
+      }
+    }
+    if (!upl.date) upl.date = today();
+    renderUpload();
+  }
+
+  async function doUpload() {
+    if (!upl || !upl.items.length || upl.busy) return;
+    upl.date = $('uplDate').value;
+    upl.memo = $('uplMemo').value.trim();
+    upl.who = $('uplWho').value;
+    if (!upl.date) return toast('날짜를 선택해 주세요');
+    const left = PHOTO_MAX - photosOn(upl.date).length;
+    if (upl.items.length > left) return toast(`이 날짜에는 ${Math.max(0, left)}장만 더 올릴 수 있습니다`);
+    if (upl.who) { try { localStorage.setItem(ME_KEY, upl.who); } catch (e) { /* ignore */ } }
+    const n = upl.items.length;
+    let done = 0;
+    try {
+      for (const it of upl.items.slice()) {
+        upl.busy = `올리는 중 ${done + 1}/${n}`;
+        renderUpload();
+        await post({ action: 'uploadPhoto', date: upl.date, memo: upl.memo, uploaderId: upl.who,
+          mime: 'image/jpeg', data: it.b64, width: it.w, height: it.h });
+        done += 1;
+        upl.items.shift();
+      }
+      toast(`사진 ${n}장을 올렸습니다`);
+      upl = null;
+      closeSheet();
+    } catch (e) {
+      toast((done ? `${done}장 올린 뒤 멈춤: ` : '') + e.message);
+      if (upl) { upl.busy = false; renderUpload(); }
+    }
+    await refresh();
+  }
+
+  // 크게 보기
+  let viewer = null;
+
+  function openViewer(date, idx) {
+    viewer = { date, idx: Number(idx) || 0 };
+    renderViewer();
+    $('viewer').classList.add('show');
+  }
+
+  function closeViewer() {
+    viewer = null;
+    $('viewer').classList.remove('show');
+    $('viewer').innerHTML = '';
+  }
+
+  function renderViewer() {
+    if (!viewer) return;
+    const ps = photosOn(viewer.date);
+    if (!ps.length) return closeViewer();
+    viewer.idx = Math.max(0, Math.min(viewer.idx, ps.length - 1));
+    const p = ps[viewer.idx];
+    const who = p.uploaderId && view.stats[p.uploaderId] ? view.stats[p.uploaderId].name + ' · ' : '';
+    const when = new Date(p.createdAt);
+    const whenText = isNaN(when) ? '' : `${when.getMonth() + 1}월 ${when.getDate()}일 ${hhmm(p.createdAt)} 올림`;
+    $('viewer').innerHTML = `
+      <div class="v-top">
+        <button class="v-btn" data-vclose aria-label="닫기">×</button>
+        <span>${dateLabel(viewer.date)} · ${viewer.idx + 1} / ${ps.length}</span>
+        <span style="width:40px"></span>
+      </div>
+      <div class="v-img" id="vImg">
+        <img src="${esc(photoSrc(p, PHOTO_SIDE))}" alt="${esc(p.memo || viewer.date + ' 기록 사진')}">
+        ${ps.length > 1 ? `<button class="v-nav l" data-vstep="-1" aria-label="이전 사진">‹</button><button class="v-nav r" data-vstep="1" aria-label="다음 사진">›</button>` : ''}
+      </div>
+      <div class="v-panel">
+        <div><b>${esc(p.memo || '기록 사진')}</b><div class="muted">${esc(who)}${esc(whenText)}</div></div>
+        <button class="btn block accent" data-vinput style="margin-top:10px">이 사진 보며 결과 입력</button>
+        <div class="row" style="margin-top:8px">
+          <a class="btn ghost" href="${esc(photoDownload(p))}" target="_blank" rel="noopener" download>사진 저장</a>
+          <button class="btn ghost" data-vdel="${esc(p.id)}">삭제 (관리자)</button>
+        </div>
+      </div>`;
+  }
+
+  async function deletePhoto(id) {
+    if (!confirm('이 사진을 삭제할까요?')) return;
+    const pin = prompt('관리자 비밀번호를 입력해 주세요');
+    if (!pin) return;
+    try {
+      await post({ action: 'deletePhoto', id, pin });
+      toast('사진을 삭제했습니다');
+      await refresh();
+      renderViewer();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  // 결과 입력 위에 고정되는 사진
+  let tPhoto = { date: '', idx: 0, hidden: {} };
+
+  function renderTeamPhoto() {
+    const date = $('tDate').value;
+    const ps = photosOn(date);
+    const box = $('tPhoto');
+    if (!ps.length || tPhoto.hidden[date]) { box.classList.add('hidden'); return; }
+    if (tPhoto.date !== date) tPhoto = { date, idx: 0, hidden: tPhoto.hidden };
+    tPhoto.idx = Math.min(tPhoto.idx, ps.length - 1);
+    const p = ps[tPhoto.idx];
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <button class="thumb big" data-view="${esc(date)}" data-idx="${tPhoto.idx}" aria-label="기록 사진 크게 보기">
+        <img src="${esc(photoSrc(p, 480))}" alt="${esc(p.memo || date + ' 기록 사진')}"></button>
+      <div style="min-width:0;flex:1">
+        <b>기록 사진 ${tPhoto.idx + 1} / ${ps.length}</b>
+        <div class="muted">누르면 크게 보기${p.memo ? ' · ' + esc(p.memo) : ''}</div>
+        ${ps.length > 1 ? '<button class="mini" data-tpnext style="margin-top:6px">다음 사진 ›</button>' : ''}
+      </div>
+      <button class="mini" data-tphide aria-label="사진 숨기기">×</button>`;
+  }
+
+  function startInputFromPhoto() {
+    if (!viewer) return;
+    $('tDate').value = viewer.date;
+    tPhoto = { date: viewer.date, idx: viewer.idx, hidden: {} };
+    closeViewer();
+    showTab('input');
+    showInputMode('team');
+    renderTeamPhoto();
+  }
+
+  function bindPhotos() {
+    $('uplFile').addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      addUploadFiles(files);
+    });
+    $('sheet').addEventListener('click', (e) => {
+      if (e.target.closest('[data-uplpick]')) return $('uplFile').click();
+      const rm = e.target.closest('[data-uplrm]');
+      if (rm && upl) { upl.items.splice(Number(rm.dataset.uplrm), 1); return renderUpload(); }
+      if (e.target.closest('#uplGo')) return doUpload();
+    });
+    $('sheet').addEventListener('input', (e) => {
+      if (!upl) return;
+      if (e.target.id === 'uplMemo') upl.memo = e.target.value;
+      if (e.target.id === 'uplWho') upl.who = e.target.value;
+      if (e.target.id === 'uplDate') { upl.date = e.target.value; upl.auto = false; }
+    });
+    $('viewer').addEventListener('click', (e) => {
+      if (e.target.closest('[data-vclose]')) return closeViewer();
+      const st = e.target.closest('[data-vstep]');
+      if (st && viewer) { viewer.idx += Number(st.dataset.vstep); return renderViewer(); }
+      if (e.target.closest('[data-vinput]')) return startInputFromPhoto();
+      const del = e.target.closest('[data-vdel]');
+      if (del) return deletePhoto(del.dataset.vdel);
+    });
+    // 옆으로 밀어 다음 사진
+    let x0 = null;
+    $('viewer').addEventListener('touchstart', (e) => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+    $('viewer').addEventListener('touchend', (e) => {
+      if (x0 === null || !viewer || !e.target.closest('#vImg')) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      x0 = null;
+      if (Math.abs(dx) > 50) { viewer.idx += dx < 0 ? 1 : -1; renderViewer(); }
+    });
+    $('tPhoto').addEventListener('click', (e) => {
+      if (e.target.closest('[data-tpnext]')) { tPhoto.idx = (tPhoto.idx + 1) % photosOn($('tDate').value).length; return renderTeamPhoto(); }
+      if (e.target.closest('[data-tphide]')) { tPhoto.hidden[$('tDate').value] = true; return renderTeamPhoto(); }
+    });
+    $('tDate').addEventListener('change', () => { tPhoto.idx = 0; renderTeamPhoto(); });
   }
 
   // ---------------- 출석 ----------------
@@ -851,6 +1150,7 @@
     $('seedBtn').addEventListener('click', importSeed);
     bindTeamForm();
     bindCheckin();
+    bindPhotos();
     window.addEventListener('hashchange', () => showTab(tabFromHash()));
     $('newName').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMember(); });
     $('saveMatchBtn').addEventListener('click', saveMatch);
@@ -874,6 +1174,10 @@
       if (del) return deleteMatch(del.dataset.del, del.dataset.recent === '1');
       if (e.target.closest('[data-close]')) return closeSheet();
       if (e.target.closest('[data-redraw]')) return draw();
+      const up = e.target.closest('[data-upload]');
+      if (up && !e.target.closest('#sheet')) return openUpload(up.dataset.upload);
+      const vw = e.target.closest('[data-view]');
+      if (vw && !e.target.closest('#viewer')) return openViewer(vw.dataset.view, vw.dataset.idx);
       const fx = e.target.closest('[data-fx]');
       if (fx) return prefillFixture(Number(fx.dataset.fx));
       const gr = e.target.closest('[data-grade]');

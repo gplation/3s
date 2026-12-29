@@ -252,6 +252,63 @@
     return { ok: true };
   }
 
+  // 사진 파일(JPEG)의 EXIF 에서 촬영일(YYYY-MM-DD)을 읽는다. 없으면 ''.
+  function exifDate(buffer) {
+    try {
+      const v = new DataView(buffer);
+      if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return '';
+      let off = 2;
+      while (off + 4 <= v.byteLength) {
+        const marker = v.getUint16(off);
+        if (marker === 0xffda || (marker & 0xff00) !== 0xff00) break;
+        const size = v.getUint16(off + 2);
+        if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) {
+          const tiff = off + 10;
+          const le = v.getUint16(tiff) === 0x4949;
+          const u16 = (o) => v.getUint16(o, le);
+          const u32 = (o) => v.getUint32(o, le);
+          const readTag = (ifd, tag) => {
+            const n = u16(ifd);
+            for (let i = 0; i < n; i++) {
+              const e = ifd + 2 + i * 12;
+              if (u16(e) === tag) return e;
+            }
+            return -1;
+          };
+          const ascii = (e) => {
+            const cnt = u32(e + 4);
+            const at = cnt > 4 ? tiff + u32(e + 8) : e + 8;
+            let t = '';
+            for (let i = 0; i < cnt - 1 && at + i < v.byteLength; i++) t += String.fromCharCode(v.getUint8(at + i));
+            return t;
+          };
+          const ifd0 = tiff + u32(tiff + 4);
+          let text = '';
+          const exifPtr = readTag(ifd0, 0x8769);
+          if (exifPtr >= 0) {
+            const exif = tiff + u32(exifPtr + 8);
+            const dto = readTag(exif, 0x9003);
+            if (dto >= 0) text = ascii(dto);
+          }
+          if (!text) {
+            const dt = readTag(ifd0, 0x0132);
+            if (dt >= 0) text = ascii(dt);
+          }
+          const m = /^(\d{4}):(\d{2}):(\d{2})/.exec(text);
+          return m && m[1] !== '0000' ? `${m[1]}-${m[2]}-${m[3]}` : '';
+        }
+        off += 2 + size;
+      }
+    } catch (e) { /* 읽을 수 없는 파일 */ }
+    return '';
+  }
+
+  // 긴 변을 max 이하로 줄인 크기
+  function fitSize(w, h, max) {
+    const k = Math.min(1, max / Math.max(w, h));
+    return { w: Math.round(w * k), h: Math.round(h * k) };
+  }
+
   // 한 달 출석 집계: 회원별 출석 수(정모 포함)와 모임 수
   function monthAttendance(rows, month) {
     const inMonth = rows.filter((a) => String(a.date).slice(0, 7) === month);
@@ -267,7 +324,7 @@
   }
 
   const api = {
-    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, computeStats, ranking, handicapFor,
+    BASE_RATING, gradeOf, resolveName, teamTotals, sessionInfo, monthAttendance, attendRule, exifDate, fitSize, computeStats, ranking, handicapFor,
     drawTeams, teamFixtures, suggestPairs, mulberry32, avg,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

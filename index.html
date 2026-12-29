@@ -80,7 +80,30 @@
   .tag.upset { background: #ffe8d6; color: #a14400; }
   .tag.hc { background: #e6f0ff; color: #1d4ed8; }
   .tag.new { background: var(--accent); color: var(--accent-ink); }
-  .date-h { font-size: 12px; font-weight: 700; color: var(--muted); margin: 14px 0 2px; }
+  .date-h { font-size: 12px; font-weight: 700; color: var(--muted); margin: 16px 0 4px; display: flex; justify-content: space-between; align-items: center; }
+  .date-h .muted { font-size: 12px; font-weight: 600; }
+  .pstrip { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; }
+  .thumb { flex: 0 0 auto; width: 96px; height: 72px; border: 0; padding: 0; border-radius: 8px; overflow: hidden; background: #dfe3ea; cursor: pointer; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb.add { width: 72px; border: 1.5px dashed #8a94a6; background: #fff; font-size: 12px; font-weight: 700; color: var(--ink); }
+  .thumb.big { width: 120px; height: 90px; }
+  .pill-add { border: 1.5px dashed #8a94a6; background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 700; color: var(--ink); }
+  .upl-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .upl-item { position: relative; width: 104px; height: 78px; }
+  .upl-item img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; display: block; }
+  .upl-x { position: absolute; top: -8px; right: -8px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: var(--ink); color: #fff; font-size: 15px; line-height: 1; }
+  .upl-more { width: 104px; height: 78px; }
+  .tphoto { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; }
+  .viewer { position: fixed; inset: 0; z-index: 70; background: #111; color: #fff; display: none; flex-direction: column; }
+  .viewer.show { display: flex; }
+  .v-top { display: flex; justify-content: space-between; align-items: center; padding: max(12px, env(safe-area-inset-top)) 12px 10px; font-weight: 700; }
+  .v-btn { width: 40px; height: 40px; border: 1px solid #555; background: none; border-radius: 10px; color: #fff; font-size: 20px; }
+  .v-img { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; padding: 0 8px; }
+  .v-img img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  .v-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border: 0; background: rgba(0,0,0,.35); color: #fff; font-size: 30px; border-radius: 10px; }
+  .v-nav.l { left: 6px; } .v-nav.r { right: 6px; }
+  .v-panel { background: #fff; color: var(--ink); border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 640px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+  a.btn { text-decoration: none; }
   .del { background: none; border: 0; color: var(--muted); font-size: 12px; padding: 4px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 12px; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; }
@@ -233,6 +256,7 @@
     </div>
 
     <div class="card" id="teamForm">
+      <div id="tPhoto" class="tphoto hidden"></div>
       <h2>조별 대항전 입력 <small>여러 경기를 한 번에 저장</small></h2>
       <div class="row">
         <div><label class="f" for="tDate">날짜</label><input type="date" id="tDate"></div>
@@ -319,6 +343,8 @@
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"></div>
 <datalist id="memberList"></datalist>
+<div class="viewer" id="viewer" role="dialog" aria-label="기록 사진 크게 보기"></div>
+<input type="file" id="uplFile" accept="image/*" multiple hidden>
 
 <script src="config.js"></script>
 <script src="data/records.js"></script>

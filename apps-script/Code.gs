@@ -13,6 +13,9 @@
  * 탈퇴 회원: members 시트의 active 칸을 FALSE 로 바꾸면 목록에서 숨겨진다(지난 기록은 레이팅 계산에 그대로 쓰인다).
  * 기본 기록: 시트가 비어 있을 때 웹페이지의 '기본 기록 올리기' 버튼으로 회원·경기 기록을 한 번에 넣을 수 있다.
  * 출석: attendance 시트는 처음 출석할 때 자동으로 만들어진다.
+ * 기록 사진: 드라이브의 '3S 기록실 사진' 폴더에 저장하고 photos 시트에 기록한다.
+ *   이 기능은 드라이브 권한이 필요하므로, 새 코드를 붙여넣은 뒤 setup 을 한 번 실행해 권한을 승인한다.
+ *   사진은 '링크가 있는 모든 사용자' 보기로 공유된다(웹페이지에 보여 주기 위해).
  */
 
 const MEMBERS = 'members';
@@ -20,6 +23,11 @@ const MATCHES = 'matches';
 const ATTEND = 'attendance';
 const ATTEND_HEADERS = ['id', 'date', 'memberId', 'kind', 'createdAt'];
 const KINDS = ['운동', '정모'];
+const PHOTOS = 'photos';
+const PHOTO_HEADERS = ['id', 'date', 'fileId', 'memo', 'uploaderId', 'width', 'height', 'createdAt'];
+const PHOTO_MAX_PER_DATE = 10;
+const PHOTO_MAX_CHARS = 4000000; // base64 기준 약 3MB
+const PHOTO_FOLDER_NAME = '3S 기록실 사진';
 const MEMBER_HEADERS = ['id', 'name', 'level', 'active', 'createdAt'];
 const MATCH_HEADERS = ['id', 'date', 'p1', 'p2', 's1', 's2', 'handicap', 'sets', 'note', 'createdAt'];
 const GRADES = ['A', 'B', ''];
@@ -27,7 +35,7 @@ const SELF_DELETE_MINUTES = 10;
 
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS]].forEach(([name, headers]) => {
+  [[MEMBERS, MEMBER_HEADERS], [MATCHES, MATCH_HEADERS], [ATTEND, ATTEND_HEADERS], [PHOTOS, PHOTO_HEADERS]].forEach(([name, headers]) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
     ensureHeaders(sh, headers);
@@ -35,6 +43,8 @@ function setup() {
     // 날짜·ID 가 자동 변환되지 않도록 일반 텍스트로 둔다.
     sh.getRange(1, 1, sh.getMaxRows(), sh.getLastColumn()).setNumberFormat('@');
   });
+  // 사진 폴더를 만들어 두고 드라이브 권한 승인을 받는다.
+  photoFolder();
 }
 
 // 예전 버전으로 만든 시트에 없는 칸(예: sets)을 뒤에 붙인다.
@@ -55,6 +65,7 @@ function doGet(e) {
     return json({
       ok: true, members: readRows(MEMBERS), matches: readRows(MATCHES),
       attendance: readRows(ATTEND, true),
+      photos: readRows(PHOTOS, true),
     });
   }
   return json({ ok: false, error: '알 수 없는 요청입니다.' });
@@ -73,6 +84,8 @@ function doPost(e) {
       case 'importSeed': return json(importSeed(body));
       case 'checkIn': return json(checkIn(body));
       case 'cancelCheckIn': return json(cancelCheckIn(body));
+      case 'uploadPhoto': return json(uploadPhoto(body));
+      case 'deletePhoto': return json(deletePhoto(body));
       case 'deleteMatch': return json(deleteMatch(body));
       default: return json({ ok: false, error: '알 수 없는 요청입니다.' });
     }
@@ -267,6 +280,65 @@ function cancelCheckIn(body) {
     }
   }
   return { ok: true, removed };
+}
+
+// ---------- 기록 사진 ----------
+
+function photoFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('PHOTO_FOLDER_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (err) { /* 지워졌으면 새로 만든다 */ }
+  }
+  const folder = DriveApp.createFolder(PHOTO_FOLDER_NAME);
+  props.setProperty('PHOTO_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function uploadPhoto(body) {
+  const date = String(body.date || '');
+  const mime = String(body.mime || 'image/jpeg');
+  const data = String(body.data || '');
+  const uploaderId = String(body.uploaderId || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('날짜를 확인해 주세요.');
+  if (['image/jpeg', 'image/png', 'image/webp'].indexOf(mime) < 0) throw new Error('사진 파일만 올릴 수 있습니다.');
+  if (!data || data.length > PHOTO_MAX_CHARS) throw new Error('사진이 너무 큽니다.');
+  if (uploaderId && !readRows(MEMBERS).some((m) => m.id === uploaderId)) throw new Error('올린 사람을 찾을 수 없습니다.');
+  sheetOf(PHOTOS, PHOTO_HEADERS);
+  const count = readRows(PHOTOS).filter((p) => p.date === date).length;
+  if (count >= PHOTO_MAX_PER_DATE) throw new Error('한 날짜에는 사진을 ' + PHOTO_MAX_PER_DATE + '장까지 올릴 수 있습니다.');
+  const id = newId();
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  const blob = Utilities.newBlob(Utilities.base64Decode(data), mime, date + '_' + id + '.' + ext);
+  const file = photoFolder().createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const row = {
+    id, date, fileId: file.getId(),
+    memo: String(body.memo || '').slice(0, 60),
+    uploaderId,
+    width: String(Number(body.width) || ''), height: String(Number(body.height) || ''),
+    createdAt: new Date().toISOString(),
+  };
+  appendRows(PHOTOS, PHOTO_HEADERS, [row]);
+  return { ok: true, photo: row };
+}
+
+// 사진 삭제는 관리자 비밀번호가 필요하다. 드라이브 파일은 휴지통으로 보낸다.
+function deletePhoto(body) {
+  if (!body.pin) throw new Error('사진 삭제는 관리자 비밀번호가 필요합니다.');
+  if (!pinOk(body.pin)) throw new Error('관리자 비밀번호가 맞지 않습니다.');
+  const sh = sheetOf(PHOTOS, PHOTO_HEADERS);
+  const headers = ensureHeaders(sh, PHOTO_HEADERS);
+  const values = sh.getDataRange().getValues();
+  const idCol = headers.indexOf('id');
+  const fileCol = headers.indexOf('fileId');
+  for (let r = 1; r < values.length; r++) {
+    if (String(values[r][idCol]) !== String(body.id)) continue;
+    try { DriveApp.getFileById(String(values[r][fileCol])).setTrashed(true); } catch (err) { /* 이미 없는 파일 */ }
+    sh.deleteRow(r + 1);
+    return { ok: true };
+  }
+  throw new Error('사진을 찾을 수 없습니다.');
 }
 
 // ---------- helpers ----------
